@@ -116,3 +116,20 @@ peers support the version-two lane negotiation; legacy peers retain one
 carrier. Group and lane identities are authenticated. An affected carrier
 cannot migrate already established TCP flows, but other carriers remain
 usable. Explicit fair traffic caps take precedence over adaptive pacing.
+
+## 0.2.3 kernel TCP memory protection
+
+```bash
+cd src
+go test -run 'TestTCPMemoryBudgetFromReportedHost|TestManagedLoopbackSocketBuffersAndTransfer|TestPendingOpenBackpressure|TestTCPPressureKeepsLiveForwarding' -v
+```
+
+The auto-capacity controller reads Linux TCP memory thresholds and charged
+pages, independently of total free RAM. It protects the pressure threshold,
+limits unfinished stream setup and resumes admission when pressure subsides.
+Explicit fixed admission remains operator-controlled. Only native local
+loopback target sockets receive bounded send/receive queues; remote target
+and physical carrier socket buffer settings are not overwritten. If the
+kernel does not expose the memory budget or TCP_INFO field, the metrics
+are unavailable rather than fabricated. This controller never writes
+host-wide TCP sysctls and cannot control unrelated processes' memory usage.

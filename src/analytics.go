@@ -34,28 +34,34 @@ const (
 )
 
 type analyticsPoint struct {
-	AutoPaceMbps int      `json:"auto_pace_mbps,omitempty"`
-	Lanes        int      `json:"carrier_lanes,omitempty"`
-	LaneTarget   int      `json:"carrier_lane_target,omitempty"`
-	At           int64    `json:"at_ms"`
-	State        string   `json:"state"`
-	API          bool     `json:"api"`
-	Uptime       int64    `json:"uptime_sec,omitempty"`
-	UpBytes      uint64   `json:"upload_bytes,omitempty"`
-	DownBytes    uint64   `json:"download_bytes,omitempty"`
-	UpRate       *float64 `json:"upload_mbps,omitempty"`
-	DownRate     *float64 `json:"download_mbps,omitempty"`
-	Sessions     *int64   `json:"tcp_sessions,omitempty"`
-	Slots        *int     `json:"data_slots_used,omitempty"`
-	Limit        *int     `json:"data_slot_limit,omitempty"`
-	RTT          *float64 `json:"rtt_ms,omitempty"`
-	Loss         *float64 `json:"sampled_probe_loss_pct,omitempty"`
-	CPU          *float64 `json:"engine_cpu_pct,omitempty"`
-	MemoryMiB    *uint64  `json:"available_memory_mib,omitempty"`
-	Rejects      uint64   `json:"capacity_rejects,omitempty"`
-	Drops        uint64   `json:"udp_drops,omitempty"`
-	LastIssue    string   `json:"issue_category,omitempty"`
-	IssueAt      int64    `json:"issue_at_ms,omitempty"`
+	TCPMemoryMiB     *uint64  `json:"tcp_memory_mib,omitempty"`
+	TCPPressureMiB   *uint64  `json:"tcp_pressure_mib,omitempty"`
+	TCPBudgetGuard   bool     `json:"tcp_budget_guard,omitempty"`
+	PeerWindowKiB    *float64 `json:"peer_window_kib,omitempty"`
+	PendingOpens     int      `json:"pending_opens,omitempty"`
+	PendingOpenLimit int      `json:"pending_open_limit,omitempty"`
+	AutoPaceMbps     int      `json:"auto_pace_mbps,omitempty"`
+	Lanes            int      `json:"carrier_lanes,omitempty"`
+	LaneTarget       int      `json:"carrier_lane_target,omitempty"`
+	At               int64    `json:"at_ms"`
+	State            string   `json:"state"`
+	API              bool     `json:"api"`
+	Uptime           int64    `json:"uptime_sec,omitempty"`
+	UpBytes          uint64   `json:"upload_bytes,omitempty"`
+	DownBytes        uint64   `json:"download_bytes,omitempty"`
+	UpRate           *float64 `json:"upload_mbps,omitempty"`
+	DownRate         *float64 `json:"download_mbps,omitempty"`
+	Sessions         *int64   `json:"tcp_sessions,omitempty"`
+	Slots            *int     `json:"data_slots_used,omitempty"`
+	Limit            *int     `json:"data_slot_limit,omitempty"`
+	RTT              *float64 `json:"rtt_ms,omitempty"`
+	Loss             *float64 `json:"sampled_probe_loss_pct,omitempty"`
+	CPU              *float64 `json:"engine_cpu_pct,omitempty"`
+	MemoryMiB        *uint64  `json:"available_memory_mib,omitempty"`
+	Rejects          uint64   `json:"capacity_rejects,omitempty"`
+	Drops            uint64   `json:"udp_drops,omitempty"`
+	LastIssue        string   `json:"issue_category,omitempty"`
+	IssueAt          int64    `json:"issue_at_ms,omitempty"`
 }
 
 func pointer[T any](v T) *T { return &v }
@@ -113,6 +119,11 @@ func analyticsFromStats(s Stats, at time.Time) analyticsPoint {
 		API: true, Uptime: s.Uptime, UpBytes: s.Upload, DownBytes: s.Download,
 		Rejects: s.CapacityRejected, Drops: s.Drops, AutoPaceMbps: s.AutoPaceMbps,
 	}
+	p.TCPMemoryMiB = s.TCPMemoryMiB
+	p.TCPPressureMiB = s.TCPPressureMiB
+	p.TCPBudgetGuard = s.TCPBudgetGuard
+	p.PendingOpens = s.PendingOpens
+	p.PendingOpenLimit = s.PendingOpenLimit
 	if s.CapacityCPUKnown && validMetric(s.CapacityCPU) {
 		p.CPU = pointer(s.CapacityCPU)
 	}
@@ -130,6 +141,7 @@ func analyticsFromStats(s Stats, at time.Time) analyticsPoint {
 	for _, r := range s.Routes {
 		if r.Transport == s.Active && r.Online && r.Sent > 0 {
 			p.Lanes, p.LaneTarget = r.Lanes, r.LaneTarget
+			p.PeerWindowKiB = r.PeerWindowKiB
 			if validMetric(r.RTT) && r.RTT > 0 {
 				p.RTT = pointer(r.RTT)
 			}
@@ -492,6 +504,18 @@ func analyticsLiveRender(name string, pts []analyticsPoint) {
 	text("  ↑ "+analyticsFmt(p.UpRate, "Mb/s"), "ice")
 	text("  "+analyticsSpark(ups), "green")
 	heading("HEALTH")
+	if p.TCPMemoryMiB != nil && p.TCPPressureMiB != nil {
+		fmt.Printf("  Kernel TCP memory: %d / %d MiB (pressure threshold)\n", *p.TCPMemoryMiB, *p.TCPPressureMiB)
+		if p.TCPBudgetGuard {
+			text("  TCP memory guard active", "gold")
+		}
+	}
+	if p.PendingOpenLimit > 0 {
+		fmt.Printf("  Pending opens: %d/%d\n", p.PendingOpens, p.PendingOpenLimit)
+	}
+	if p.PeerWindowKiB != nil {
+		fmt.Println("  Min peer receive window: " + analyticsFmt(p.PeerWindowKiB, "KiB"))
+	}
 	if p.LaneTarget > 0 {
 		fmt.Printf("  TCP carriers: %d/%d online\n", p.Lanes, p.LaneTarget)
 		if p.AutoPaceMbps > 0 {

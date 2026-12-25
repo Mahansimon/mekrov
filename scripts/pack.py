@@ -14,7 +14,7 @@ blob=lzma.compress(buf.getvalue(),preset=6)
 digest=hashlib.sha256(blob).hexdigest()
 hashes={a:hashlib.sha256((p/a).read_bytes()).hexdigest() for a in ('mekrov','frpc','frps')}
 head=r'''#!/usr/bin/env bash
-# Mekrov Tunnel Engine 0.2.2 — standalone offline Linux x86_64 installer.
+# Mekrov Tunnel Engine 0.2.3 — standalone offline Linux x86_64 installer.
 set -euo pipefail
 umask 077
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/sbin:/usr/local/bin
@@ -41,7 +41,7 @@ if [[ "${1:-}" == "--verify-bundle" ]]; then
  printf 'All payload and component checksums verified.\n'; exit 0
 fi
 if [[ "${1:-}" == "--version" ]]; then "$work/files/mekrov" --version; exit 0; fi
-[[ "$EUID" == 0 ]] || die "Run: sudo bash Mekrov-0.2.2.sh"
+[[ "$EUID" == 0 ]] || die "Run: sudo bash Mekrov-0.2.3.sh"
 [[ -d /run/systemd/system ]] || die "A running systemd host is required; no changes made"
 [[ "$#" == 0 || ( "$#" == 1 && ( "$1" == "--install-only" || "$1" == "--test-iran" || "$1" == "--test-foreign" ) ) ]] || die "Unsupported option"
 for cmd in systemctl journalctl useradd getent install readlink cmp find chown chmod ln cp mv grep id cat; do command -v "$cmd" >/dev/null 2>&1 || die "Missing host prerequisite: $cmd"; done
@@ -135,6 +135,6 @@ case "${1:-}" in
 esac
 '''
 foot=foot.replace("ARCHIVE_HASH",digest).replace("MEKROV_HASH",hashes["mekrov"]).replace("FRPC_HASH",hashes["frpc"]).replace("FRPS_HASH",hashes["frps"])
-out=Path("Mekrov-0.2.2.sh")
+out=Path("Mekrov-0.2.3.sh")
 out.write_text(head+base64.encodebytes(blob).decode().rstrip()+"\n"+foot.lstrip("\n"));out.chmod(0o755)
 print(out, out.stat().st_size, hashlib.sha256(out.read_bytes()).hexdigest())

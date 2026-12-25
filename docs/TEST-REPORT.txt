@@ -1,39 +1,41 @@
-Mekrov 0.2.2 — high-latency path and peak-load stability
-=======================================================
-- Operator supplied live metrics: a single encrypted TCP carrier had TCP RTT
-  around 150–162 ms, min RTT ~90 ms, substantial reordering and retransmitted
-  bytes, and per-stream open/confirmation timeouts. Pending-header limits
-  were also reached. CPU, RAM and data-slot ceiling were not the observed
-  bottleneck. Those measurements do not prove the cause of physical packet
-  loss or any particular access-network behavior.
-- Version 0.2.2 introduces up to four authenticated native TCP carriers,
-  with negotiated legacy fallback, bounded per-lane queues, shared adaptive
-  send pacing driven by successful health samples and carried traffic,
-  and isolation of a failed carrier. Existing streams on that carrier still
-  fail; TCP state is not migrated. Three healthy carriers remain usable.
-- Real local TCP test: 80 flows were assigned 20/20/20/20, then one physical
-  carrier deliberately closed. All 60 existing flows on other carriers
-  remained functional. The failed carrier reconnected; group uptime was
-  preserved. 40 new connections passed. Legacy single-carrier fallback passed.
-- A WAN-like local relay used a shared 35/8 Mbps cap and 75 ms base delay each
-  direction (including setup), intermittently stalling one ordered carrier.
-  1,700 established flows with 90 busy download flows, 30 seconds:
-                                      0.2.1        0.2.2
-  Verified bytes                      93,126,656   101,580,800
-  Short-request p50 (ms)                   702.4         691.3
-  Short-request p95 (ms)                 2,953.5       1,889.3
-  Bulk errors / short errors               0 / 0         0 / 0
-  Retained data slots on both sides         1700          1700
-  Full group reconnect                       no            no
-  This is a controlled fixture, not true IP packet loss or live WAN testing.
-  Both runs held all connections. The improvements are about 9% more verified
-  payload and 36% lower short-request tail delay on this particular fixture.
-- Real local forwarding: 2,020 simultaneous flows held for 60 seconds,
-  with 977,307,648 verified bytes per direction and no group reconnect.
-  Auto capacity grew from 512 to 2,706; two Go scheduler CPUs and a soft
-  1,400 MiB memory limit were used. Cleanup also completed.
-- Full Go regression suite passed with race detector; go vet passed.
-- No encryption, security or pairing credential is removed; v2 lane identity
-  is authenticated in its transcript. Existing legacy pairing remains usable.
-- No production server was changed or tested. No guarantee of physical WAN
-  latency, available bandwidth, or uninterrupted service is made.
+Mekrov 0.2.3 — kernel TCP budget protection
+=========================================
+- Operator logs showed all four carriers ESTAB, but the sender spent
+  80–82% of its busy time receive-window limited. Peer-advertised window
+  was only 6,144 bytes; receiver threshold was 5,792 bytes and later
+  recovered. The receiver reported 41,860 TCP memory pages against
+  limits of 34,338 / 45,785 / 68,676 pages, and 78 cumulative kernel
+  memory-pressure events. Free system RAM alone was not a sufficient
+  indicator. Other processes also use this global kernel budget.
+- The AUTO gate now reads the actual kernel TCP memory budget, protects
+  remaining headroom, freezes growth at pressure while allowing reuse of
+  completed slots, and pauses even replacements near the hard ceiling.
+  Existing data connections are never evicted by the policy. There are
+  no sysctl writes and no OS-wide configuration changes.
+- Native local loopback backend sockets request bounded 32 KiB buffers
+  (Linux returned 65,536 bytes each for SO_RCVBUF/SO_SNDBUF); the actual
+  test transferred and verified 1 MiB. Remote sockets and physical
+  carrier buffer configuration are unchanged.
+- Pending setup bounded to 256 in a test of 500 concurrent arrivals,
+  with bounded waiting under pressure and automatic admission recovery.
+- Direct tests injected the supplied operator thresholds into AUTO.
+  With the injected pressure, 80 actual established local TCP flows
+  remained functional, growth was held, and new admission recovered.
+  The test environment does not expose a tcp_mem sysctl; this is a
+  pressure-policy fixture, not a real kernel pressure reproduction.
+- Local WAN-like 1,700 connections / 90 active download streams,
+  shared 35/8 Mbps and 150 ms base RTT, intermittent ordered stall on
+  one carrier: 101,449,728 verified bytes; all 1,700 slots retained,
+  no application failure or full group reconnect. p50 711.5 ms,
+  p95 2,047.8 ms. This is broadly comparable to 0.2.2, not a claim of
+  guaranteed higher WAN speed.
+- Actual local forwarding: 2,020 simultaneous flows for 60 seconds,
+  983,478,272 verified bytes each direction, no group reconnect. Two
+  scheduler CPUs and a soft 1,400 MiB Go memory limit; quota grew from
+  512 to 2,699. Shutdown completed.
+- Full regression suite passed under the Go race detector, with the
+  focused pressure tests rerun under race after the final adjustment.
+  go vet passed. The bundle preserves native encryption, config and
+  pairing compatibility. Neither production VPS was modified or tested.
+- Kernel pressure from other software, physical packet loss or ISP
+  congestion cannot be eliminated entirely by a user-space tunnel.

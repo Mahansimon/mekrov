@@ -21,6 +21,7 @@ const mib = uint64(1024 * 1024)
 const bytesPerFlow = mib
 
 type resourceReading struct {
+	TCP             tcpMemoryReading
 	MemoryAvailable uint64
 	MemoryTotal     uint64
 	FDUsed          uint64
@@ -32,6 +33,8 @@ type resourceReading struct {
 }
 
 type capacityView struct {
+	TCP       tcpMemoryReading
+	TCPGuard  bool
 	Mode      string
 	Used      int
 	Limit     int
@@ -59,19 +62,22 @@ func transportStreamCeiling(c Config) int {
 }
 
 type adaptiveGate struct {
-	mu         sync.Mutex
-	mode       string
-	base       int
-	fallback   int
-	used       int
-	limit      int
-	budget     int
-	canGrow    bool
-	paused     bool
-	reason     string
-	reading    resourceReading
-	sampledAt  time.Time
-	hotSamples int
+	watchTCP           bool
+	mu                 sync.Mutex
+	mode               string
+	base               int
+	fallback           int
+	used               int
+	limit              int
+	budget             int
+	canGrow            bool
+	paused             bool
+	reason             string
+	reading            resourceReading
+	sampledAt          time.Time
+	hotSamples         int
+	tcpGuard           bool
+	tcpPressureLatched bool
 }
 
 func newAdaptiveGate(c Config) *adaptiveGate {
@@ -84,7 +90,7 @@ func newAdaptiveGate(c Config) *adaptiveGate {
 		// target before the first connection is accepted.
 		base = max(base, defaultMaxStreams)
 	}
-	g := &adaptiveGate{mode: mode, base: base, fallback: configured, limit: configured, budget: configured, reason: "configured fixed quota"}
+	g := &adaptiveGate{watchTCP: c.Mode == "tcp", mode: mode, base: base, fallback: configured, limit: configured, budget: configured, reason: "configured fixed quota"}
 	if mode == "auto" {
 		g.reason = "waiting for resource sample"
 	}
@@ -118,7 +124,7 @@ func (g *adaptiveGate) Snapshot() capacityView {
 	defer g.mu.Unlock()
 	return capacityView{Mode: g.mode, Used: g.used, Limit: g.limit, Budget: g.budget, Reason: g.reason,
 		MemoryMiB: g.reading.MemoryAvailable / mib, FDUsed: g.reading.FDUsed, FDLimit: g.reading.FDLimit,
-		CPU: g.reading.ProcessCPU, HostCPU: g.reading.HostCPU, CPUKnown: g.reading.CPUKnown}
+		CPU: g.reading.ProcessCPU, HostCPU: g.reading.HostCPU, CPUKnown: g.reading.CPUKnown, TCP: g.reading.TCP, TCPGuard: g.tcpGuard}
 }
 
 // The budget is deliberately conservative. Available memory and fd headroom
@@ -129,6 +135,7 @@ func (g *adaptiveGate) Update(r resourceReading) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.reading = r
+	g.tcpGuard = false
 	g.sampledAt = time.Now()
 	if g.mode == "fixed" {
 		return
@@ -159,6 +166,55 @@ func (g *adaptiveGate) Update(r resourceReading) {
 		g.reason = "memory or file descriptor reserve reached; new flows paused"
 		return
 	}
+	if g.watchTCP && !r.TCP.Known && g.tcpPressureLatched {
+		g.canGrow = false
+		g.tcpGuard = true
+		g.reason = "TCP memory sample unavailable; growth paused"
+		return
+	}
+	if g.watchTCP && r.TCP.Known {
+		// The global TCP budget can enter pressure even when system RAM is
+		// mostly free. Leave space for carrier packets and unrelated sockets.
+		t := r.TCP
+		if t.Used >= t.Pressure || t.NewPressure {
+			g.tcpPressureLatched = true
+		}
+		if t.Used <= t.Low {
+			g.tcpPressureLatched = false
+		}
+		if g.tcpPressureLatched {
+			g.canGrow = false
+			g.tcpGuard = true
+			// Mild pressure freezes growth but allows replacement of
+			// completed flows, avoiding a blanket outage for new requests.
+			// Close to the kernel hard ceiling, pause even replacements.
+			g.paused = t.Used >= t.Max*90/100
+			ceiling := g.used
+			if !g.paused {
+				ceiling = max(ceiling, min(g.base, 32))
+			}
+			g.budget = min(g.budget, ceiling)
+			g.limit = g.budget
+			g.reason = "kernel TCP memory pressure; flow growth frozen"
+			if g.paused {
+				g.reason = "kernel TCP hard ceiling near; new flows paused"
+			}
+			return
+		}
+		// At high occupancy, bound admission by remaining kernel TCP
+		// headroom; 128 KiB per new flow is a conservative estimate,
+		// not an allocation or a guarantee.
+		if t.Used >= t.Pressure*80/100 {
+			target := t.Pressure * 95 / 100
+			room := uint64(0)
+			if target > t.Used {
+				room = (target - t.Used) * uint64(os.Getpagesize()) / (128 * 1024)
+			}
+			g.budget = min(g.budget, g.used+int(min(room, uint64(adaptiveHardMax))))
+			g.limit = min(g.limit, g.budget)
+			g.tcpGuard = true
+		}
+	}
 	if r.CPUKnown && (r.ProcessCPU >= 90 || r.HostCPU >= 95) {
 		if r.ProcessCPU >= 97 || r.HostCPU >= 98 {
 			g.hotSamples++
@@ -178,6 +234,9 @@ func (g *adaptiveGate) Update(r resourceReading) {
 	g.paused = false
 	g.canGrow = r.CPUKnown
 	g.reason = "resource headroom available"
+	if g.tcpGuard {
+		g.reason = "kernel TCP budget guard; limited new flow growth"
+	}
 	if !r.CPUKnown {
 		g.reason = "CPU sample pending; growth paused"
 	}
@@ -190,10 +249,12 @@ func (g *adaptiveGate) Update(r resourceReading) {
 }
 
 type resourceSampler struct {
-	lastTime      time.Time
-	lastCPU       float64
-	lastHostTotal uint64
-	lastHostIdle  uint64
+	lastTime              time.Time
+	lastCPU               float64
+	lastHostTotal         uint64
+	lastHostIdle          uint64
+	lastTCPPressureEvents uint64
+	tcpEventsKnown        bool
 }
 
 func hostMemory() (uint64, uint64, bool) {
@@ -305,6 +366,12 @@ func hostCPUTicks() (uint64, uint64, bool) {
 }
 func (p *resourceSampler) Read() resourceReading {
 	var r resourceReading
+	r.TCP = readTCPMemory()
+	if r.TCP.EventsKnown {
+		r.TCP.NewPressure = p.tcpEventsKnown && r.TCP.PressureEvents > p.lastTCPPressureEvents
+		p.tcpEventsKnown = true
+		p.lastTCPPressureEvents = r.TCP.PressureEvents
+	}
 	avail, total, memOK := hostMemory()
 	if memOK {
 		r.MemoryAvailable, r.MemoryTotal = effectiveMemory(avail, total)

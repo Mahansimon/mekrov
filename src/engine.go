@@ -19,6 +19,7 @@ import (
 )
 
 type RouteState struct {
+	PeerWindowKiB *float64  `json:"peer_window_kib,omitempty"`
 	Lanes         int       `json:"lanes,omitempty"`
 	LaneTarget    int       `json:"lane_target,omitempty"`
 	Transport     string    `json:"transport"`
@@ -36,6 +37,11 @@ type RouteState struct {
 	LastFailureAt string    `json:"last_failure_at,omitempty"`
 }
 type Stats struct {
+	TCPMemoryMiB      *uint64      `json:"tcp_memory_mib,omitempty"`
+	TCPPressureMiB    *uint64      `json:"tcp_pressure_mib,omitempty"`
+	TCPBudgetGuard    bool         `json:"tcp_budget_guard,omitempty"`
+	PendingOpens      int          `json:"pending_opens,omitempty"`
+	PendingOpenLimit  int          `json:"pending_open_limit,omitempty"`
 	Name              string       `json:"name"`
 	Role              string       `json:"role"`
 	Direction         string       `json:"direction"`
@@ -75,6 +81,8 @@ type Stats struct {
 type link struct {
 	lane         laneIdentity
 	openings     atomic.Int64
+	peerWindow   atomic.Uint32
+	queuedTCP    atomic.Uint32
 	ep           Endpoint
 	s            Session
 	mu           sync.Mutex
@@ -170,6 +178,7 @@ type Engine struct {
 	recoveryPreserved                atomic.Uint64
 	authSem                          chan struct{}
 	headerSem                        chan struct{}
+	pendingOpen                      chan struct{}
 	apiSem                           chan struct{}
 	benchSem                         chan struct{}
 	tunSem                           chan struct{}
@@ -190,6 +199,9 @@ func NewEngine(c Config) (*Engine, error) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	engine := &Engine{c: c, ctx: ctx, cancel: cancel, started: time.Now(), links: map[string]*link{}, errors: map[string]string{}, peerEvents: map[string]peerHistory{}, gate: newAdaptiveGate(c), fairUp: newFairPacer(c.FairRateMbps), fairDown: newFairPacer(c.FairRateMbps), authSem: make(chan struct{}, 32), headerSem: make(chan struct{}, max(256, min(c.MaxStreams*2, 4096))), apiSem: make(chan struct{}, 16), benchSem: make(chan struct{}, 2), tunSem: make(chan struct{}, 16), flows: map[string]*udpFlow{}, lookup: map[udpKey]*udpFlow{}, remote: map[udpKey]*remoteFlow{}}
+	if c.Mode == "tcp" && hasRoute(c, "mekrov-tcp") {
+		engine.pendingOpen = make(chan struct{}, min(256, max(32, c.MaxStreams/2)))
+	}
 	if c.FairRateMbps == 0 && c.Mode == "tcp" && c.MaxStreams >= 128 {
 		engine.autoSend = newAutoFairPacer()
 	}
@@ -594,6 +606,13 @@ func (e *Engine) serveLinkLane(ep Endpoint, s Session, id laneIdentity) {
 func (e *Engine) probeLoop(ctx context.Context, l *link) {
 	fail := 0
 	for {
+		if wnd, q, known := carrierWindowSample(l.s); known {
+			l.peerWindow.Store(wnd)
+			l.queuedTCP.Store(q)
+		} else {
+			l.peerWindow.Store(0)
+			l.queuedTCP.Store(0)
+		}
 		start := time.Now()
 		err := e.ping(ctx, l)
 		rtt := float64(time.Since(start)) / float64(time.Millisecond)
@@ -799,6 +818,9 @@ func (e *Engine) reserveTCPLink(base *link) *link {
 			count += float64(y.Session.NumStreams())
 		}
 		cost := count + state.Loss*5 + state.RTT/20
+		if w := l.peerWindow.Load(); w > 0 && w < 16*1024 && l.queuedTCP.Load() > 16*1024 {
+			cost += 5000
+		}
 		if state.Error != "" {
 			cost += 10000
 		}
@@ -856,15 +878,61 @@ func (e *Engine) rejectCapacity(reason string) {
 		log.Printf("Capacity: %s (%d/%d data slots used, rejected %d; %s); established peer is not reset", reason, v.Used, v.Limit, n, v.Reason)
 	}
 }
+func (e *Engine) acquireDataUnderPressure(ctx context.Context) bool {
+	if e.gate.Acquire() {
+		return true
+	}
+	if !e.gate.Snapshot().TCPGuard {
+		return false
+	}
+	timer := time.NewTimer(1500 * time.Millisecond)
+	defer timer.Stop()
+	tick := time.NewTicker(100 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return false
+		case <-timer.C:
+			return false
+		case <-tick.C:
+			if e.gate.Acquire() {
+				return true
+			}
+		}
+	}
+}
 func (e *Engine) tcpLoop() {
 	for {
 		c, err := e.tcp.Accept()
 		if err != nil {
 			return
 		}
-		if e.gate.Acquire() {
+		// Limit the unfinished stream setup workload. Once this local
+		// queue is full, the kernel accept backlog provides backpressure
+		// instead of accumulating thousands of sockets/goroutines.
+		if e.pendingOpen != nil {
+			select {
+			case e.pendingOpen <- struct{}{}:
+			case <-e.ctx.Done():
+				c.Close()
+				return
+			}
+		}
+		releasePending := func() {
+			if e.pendingOpen != nil {
+				<-e.pendingOpen
+			}
+		}
+		if e.acquireDataUnderPressure(e.ctx) {
 			e.startTask(func() {
 				defer e.gate.Release()
+				pending := true
+				defer func() {
+					if pending {
+						releasePending()
+					}
+				}()
 				defer c.Close()
 				l := e.awaitLink()
 				if l == nil {
@@ -915,9 +983,12 @@ func (e *Engine) tcpLoop() {
 				}
 				s.SetDeadline(time.Time{})
 				established = true
+				releasePending()
+				pending = false
 				e.bridge(c, s, true, l)
 			})
 		} else {
+			releasePending()
 			e.rejectCapacity("incoming connection limit reached")
 			c.Close()
 		}
@@ -1118,7 +1189,13 @@ func (e *Engine) dispatchStream(s Stream, l *link) {
 	var slots chan struct{}
 	switch h[0] {
 	case opTCP, opUDP:
-		if e.gate.Acquire() {
+		admitted := false
+		if h[0] == opTCP {
+			admitted = e.acquireDataUnderPressure(e.ctx)
+		} else {
+			admitted = e.gate.Acquire()
+		}
+		if admitted {
 			<-e.headerSem
 			defer e.gate.Release()
 			e.handleStream(s, h[0], l)
@@ -1162,7 +1239,7 @@ func (e *Engine) handleStream(s Stream, op byte, l *link) {
 			writeAll(s, []byte{0})
 			return
 		}
-		c, err := net.DialTimeout("tcp", addrFor(e.c.TargetHost, e.c.TargetPort), 5*time.Second)
+		c, err := dialManagedBackend(e.ctx, addrFor(e.c.TargetHost, e.c.TargetPort), l != nil && l.ep.Transport == "mekrov-tcp")
 		if err != nil {
 			if e.ctx.Err() == nil {
 				e.recordError("backend", "Local target TCP connection failed: "+err.Error())
@@ -1507,6 +1584,16 @@ func (e *Engine) Status() Stats {
 	s.CapacityFDLimit = v.FDLimit
 	s.CapacityCPU = v.CPU
 	s.CapacityCPUKnown = v.CPUKnown
+	if v.TCP.Known {
+		used, pressure := v.TCP.megabytes()
+		s.TCPMemoryMiB = &used
+		s.TCPPressureMiB = &pressure
+		s.TCPBudgetGuard = v.TCPGuard
+	}
+	if e.pendingOpen != nil {
+		s.PendingOpens = len(e.pendingOpen)
+		s.PendingOpenLimit = cap(e.pendingOpen)
+	}
 	s.CapacityRejected = e.capacityRejected.Load()
 	s.FairRateMbps = e.c.FairRateMbps
 	if e.autoSend != nil {
@@ -1524,8 +1611,13 @@ func (e *Engine) Status() Stats {
 		r := RouteState{Transport: ep.Transport, Address: ep.Address, Error: e.errors[ep.Transport]}
 		if l := e.links[ep.Transport]; l != nil {
 			r = l.state()
+			if w, known := measuredPeerWindow(l.s); known {
+				kib := float64(w) / 1024
+				r.PeerWindowKiB = &kib
+			}
 			if l.lane.Multi {
 				r.LaneTarget = tcpLaneCount
+				minWindow := uint32(0)
 				r.Sent = 0
 				r.Failed = 0
 				r.RTT = 0
@@ -1541,6 +1633,9 @@ func (e *Engine) Status() Stats {
 						continue
 					}
 					r.Lanes++
+					if w, known := measuredPeerWindow(lane.s); known && (minWindow == 0 || w < minWindow) {
+						minWindow = w
+					}
 					r.Sent += state.Sent
 					r.Failed += state.Failed
 					if state.RTT > 0 {
@@ -1553,6 +1648,10 @@ func (e *Engine) Status() Stats {
 						r.Loss += state.Loss * weight
 						observed += weight
 					}
+				}
+				if minWindow > 0 {
+					kib := float64(minWindow) / 1024
+					r.PeerWindowKiB = &kib
 				}
 				if rttCount > 0 {
 					r.RTT /= rttCount
