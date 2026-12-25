@@ -13,9 +13,7 @@
 برای لینوکس x86_64 با systemd؛ روی هر دو سرور اجرا کنید.
 
 ```bash
-curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https://github.com/Mahansimon/mekrov/releases/download/v0.2.0-rc2/Mekrov-0.2.0-rc2.sh -o mekrov.sh && \
-echo 'af8ee8a09ff1b64aa68b2a3da3fbdf0883cd1bd25e66cf453cf8c0e1230cd059  mekrov.sh' | sha256sum -c - && \
-sudo bash mekrov.sh
+curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https://github.com/Mahansimon/mekrov/releases/download/v0.2.0-rc2/Mekrov-0.2.0-rc2.sh -o mekrov.sh && echo 'af8ee8a09ff1b64aa68b2a3da3fbdf0883cd1bd25e66cf453cf8c0e1230cd059  mekrov.sh' | sha256sum -c - && sudo bash mekrov.sh
 ```
 
 ## نصب آفلاین

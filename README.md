@@ -13,9 +13,7 @@
 Linux x86_64 with systemd. Run on both machines:
 
 ```bash
-curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https://github.com/Mahansimon/mekrov/releases/download/v0.2.0-rc2/Mekrov-0.2.0-rc2.sh -o mekrov.sh && \
-echo 'af8ee8a09ff1b64aa68b2a3da3fbdf0883cd1bd25e66cf453cf8c0e1230cd059  mekrov.sh' | sha256sum -c - && \
-sudo bash mekrov.sh
+curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https://github.com/Mahansimon/mekrov/releases/download/v0.2.0-rc2/Mekrov-0.2.0-rc2.sh -o mekrov.sh && echo 'af8ee8a09ff1b64aa68b2a3da3fbdf0883cd1bd25e66cf453cf8c0e1230cd059  mekrov.sh' | sha256sum -c - && sudo bash mekrov.sh
 ```
 
 **Offline:** Upload the same single-file installer from [Releases](https://github.com/Mahansimon/mekrov/releases), then run:
