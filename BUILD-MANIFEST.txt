@@ -1,0 +1,31 @@
+../payload/mekrov: go1.27.5
+	path	mekrov.local/engine
+	mod	mekrov.local/engine	(devel)	
+	dep	github.com/coder/websocket	v1.8.17	h1:nA5x7JVYEZI8GU0EG97skw9fhLA7pmsODOSM8En1JdU=
+	dep	github.com/emmansun/gmsm	v0.45.5	h1:Y7sM6hcQgppGKNvWGHcGXPI0xKxU98ktxvPJ7h6XSRc=
+	dep	github.com/flynn/noise	v1.1.0	h1:KjPQoQCEFdZDiP03phOvGi11+SVVhBG2wOWAorLsstg=
+	dep	github.com/hashicorp/yamux	v0.1.2	h1:XtB8kyFOyHXYVFnwT5C3+Bdo8gArse7j2AQ0DA0Uey8=
+	dep	github.com/juju/ratelimit	v1.0.2	h1:sRxmtRiajbvrcLQT7S+JbqU0ntsb9W2yhSdNN8tWfaI=
+	dep	github.com/klauspost/cpuid/v2	v2.4.2	h1:xRw7IZEsAgVCp6trS/DgWbTAqpixhmywgVgBjYGg1bQ=
+	dep	github.com/klauspost/reedsolomon	v1.14.2	h1:SafJYwpBBQBI6amHUygcjxZjXeN2HpiENHQDwuPWCCQ=
+	dep	github.com/pion/dtls/v3	v3.1.16	h1:xZgZsNO24nM3wNGHvmKCt/6J6nwy6KORjFY0YlQGDdA=
+	dep	github.com/pion/logging	v0.2.4	h1:tTew+7cmQ+Mc1pTBLKH2puKsOvhm32dROumOZ655zB8=
+	dep	github.com/pion/transport/v5	v5.1.6	h1:UX28ez9Hn1kwiDEfUd4dB5RC7Ufjv/zhZ6PB0EkxEU4=
+	dep	github.com/pkg/errors	v0.9.1	h1:FEBLx1zS214owpjy7qsBeixbURkuhQAwrK5UwLGTwt4=
+	dep	github.com/puzpuzpuz/xsync/v4	v4.5.1	h1:now61jd6fUQeohOXOb5+lXwyc8CXSCN4Y43RTITVq30=
+	dep	github.com/quic-go/qpack	v0.6.0	h1:g7W+BMYynC1LbYLSqRt8PBg5Tgwxn214ZZR34VIOjz8=
+	dep	github.com/quic-go/quic-go	v0.67.0	h1:Hkbp3hI0oyGE3yAo/+HlqLNnxhoxwdW397waplyrXCQ=
+	dep	github.com/xtaci/kcp-go/v5	v5.7.12	h1:IFpYMV50bC9ek7rMqhm6XCA/6Xb610CCEpsSe+LR/pE=
+	dep	github.com/xtaci/xlib-go	v1.0.6	h1:NOi1oiI9QTynkKDQ5V8fZ6ydhtUrkGBT+sa1guHKIHQ=
+	dep	golang.org/x/crypto	v0.61.0	h1:+NM0C+V6ik1W6g+IfnOCluS/oMe9xRcsUPWL5QRmLqU=
+	dep	golang.org/x/net	v0.65.0	h1:NiZK95UyWpPSIeZVsl5H2z+a8qIkbdgqW0FklA2Bpmw=
+	dep	golang.org/x/sys	v0.51.0	h1:GiQbI5SIsPK6ijvHbEJTccHfVpu1NeUOzk2I0ojkU/s=
+	dep	golang.org/x/term	v0.49.0	h1:oW3KVlANijdXEC55bgoaNdUeP5RwPj3Wlfc+I41q3+U=
+	dep	golang.org/x/text	v0.45.0	h1:cld7bVBlRl50y3P0xk8sJHwwJGrV9w1Nl2dBJV9SHvs=
+	build	-buildmode=exe
+	build	-compiler=gc
+	build	-trimpath=true
+	build	CGO_ENABLED=0
+	build	GOARCH=amd64
+	build	GOOS=linux
+	build	GOAMD64=v1

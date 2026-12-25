@@ -1,0 +1,1097 @@
+package main
+
+import (
+	"context"
+	"encoding/binary"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"math"
+	"net"
+	"os"
+	"path/filepath"
+	"sync"
+	"sync/atomic"
+	"time"
+)
+
+type RouteState struct {
+	Transport string    `json:"transport"`
+	Address   string    `json:"address"`
+	Online    bool      `json:"online"`
+	RTT       float64   `json:"rtt_ms"`
+	Jitter    float64   `json:"jitter_ms"`
+	Loss      float64   `json:"probe_loss_pct"`
+	Error     string    `json:"error,omitempty"`
+	Sent      uint64    `json:"sent"`
+	Failed    uint64    `json:"failed"`
+	History   []float64 `json:"history_ms,omitempty"`
+}
+type Stats struct {
+	Name            string       `json:"name"`
+	Role            string       `json:"role"`
+	Direction       string       `json:"direction"`
+	Mode            string       `json:"mode"`
+	Profile         string       `json:"profile"`
+	Active          string       `json:"active"`
+	Routes          []RouteState `json:"routes"`
+	Connections     int64        `json:"connections"`
+	Total           uint64       `json:"total_connections"`
+	Upload          uint64       `json:"upload_bytes"`
+	Download        uint64       `json:"download_bytes"`
+	Drops           uint64       `json:"udp_drops"`
+	Switches        uint64       `json:"switches"`
+	LastError       string       `json:"last_error,omitempty"`
+	Forced          string       `json:"forced,omitempty"`
+	FailoverHistory []string     `json:"failover_history,omitempty"`
+	Uptime          int64        `json:"uptime_seconds"`
+}
+type link struct {
+	ep           Endpoint
+	s            Session
+	mu           sync.Mutex
+	rtt, jitter  float64
+	recent       []bool
+	history      []float64
+	sent, failed uint64
+	lastErr      string
+	online       bool
+	pings        map[uint64]chan time.Time
+	seq          atomic.Uint64
+}
+
+func (l *link) state() RouteState {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	loss := 0.0
+	if len(l.recent) > 0 {
+		for _, failed := range l.recent {
+			if failed {
+				loss++
+			}
+		}
+		loss = loss * 100 / float64(len(l.recent))
+	}
+	return RouteState{Transport: l.ep.Transport, Address: l.ep.Address, Online: l.online, RTT: l.rtt, Jitter: l.jitter, Loss: loss, Error: l.lastErr, Sent: l.sent, Failed: l.failed, History: append([]float64(nil), l.history...)}
+}
+func (l *link) score(profile string) float64 {
+	s := l.state()
+	if !s.Online {
+		return math.MaxFloat64
+	}
+	r := s.RTT
+	if r == 0 {
+		r = 500
+	}
+	v := r + s.Jitter*2 + s.Loss*20
+	if l.ep.Transport == "kcp" {
+		v += 3
+	} // prefer lower overhead unless measured quality favors FEC
+	if profile == "gaming" && l.s.Datagrams() {
+		v *= 0.75
+	}
+	return v
+}
+
+type udpKey struct {
+	l  *link
+	id uint64
+}
+type udpFlow struct {
+	l    *link
+	id   uint64
+	addr *net.UDPAddr
+	last atomic.Int64
+	st   Stream
+	mu   sync.Mutex
+}
+type remoteFlow struct {
+	c    *net.UDPConn
+	last atomic.Int64
+}
+type Engine struct {
+	c                                Config
+	ctx                              context.Context
+	cancel                           context.CancelFunc
+	started                          time.Time
+	mu                               sync.Mutex
+	links                            map[string]*link
+	errors                           map[string]string
+	active                           string
+	forced                           string
+	history                          []string
+	acceptors                        []Acceptor
+	tcp                              net.Listener
+	udp                              *net.UDPConn
+	api                              net.Listener
+	tun                              io.ReadWriteCloser
+	tunWrite                         sync.Mutex
+	tunProxy                         *localForwarder
+	connections                      atomic.Int64
+	total, up, down, drops, switches atomic.Uint64
+	sem                              chan struct{}
+	flowMu                           sync.Mutex
+	flows                            map[string]*udpFlow
+	lookup                           map[udpKey]*udpFlow
+	remote                           map[udpKey]*remoteFlow
+	flowID                           atomic.Uint64
+	wg                               sync.WaitGroup
+	closeOnce                        sync.Once
+}
+
+func NewEngine(c Config) (*Engine, error) {
+	if e := c.Validate(); e != nil {
+		return nil, e
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	return &Engine{c: c, ctx: ctx, cancel: cancel, started: time.Now(), links: map[string]*link{}, errors: map[string]string{}, sem: make(chan struct{}, c.MaxStreams), flows: map[string]*udpFlow{}, lookup: map[udpKey]*udpFlow{}, remote: map[udpKey]*remoteFlow{}}, nil
+}
+func (e *Engine) listenerSide() bool {
+	return e.c.Mode != "tun" && (e.c.Role == "server" && e.c.Direction == "reverse" || e.c.Role == "client" && e.c.Direction == "direct")
+}
+func (e *Engine) startTask(f func()) { e.wg.Add(1); go func() { defer e.wg.Done(); f() }() }
+func (e *Engine) Start() error {
+	if e.c.Mode == "tun" && e.tun == nil {
+		d, err := openTunnelDevice(e.c)
+		if err != nil {
+			return err
+		}
+		e.tun = d
+	}
+
+	if e.c.Role == "server" {
+		for _, ep := range e.c.Endpoints {
+			a, err := listenTransport(e.c, ep)
+			if err != nil {
+				e.recordError(ep.Transport, err.Error())
+				if len(e.c.Endpoints) == 1 {
+					e.Close()
+					return fmt.Errorf("%s listener: %w", ep.Transport, err)
+				}
+				log.Printf("route %s unavailable: %v", ep.Transport, err)
+				continue
+			}
+			e.acceptors = append(e.acceptors, a)
+			x := ep
+			e.startTask(func() { e.acceptLoop(x, a) })
+		}
+		if len(e.acceptors) == 0 {
+			e.Close()
+			return errors.New("all configured listeners failed")
+		}
+	} else {
+		for _, ep := range e.c.Endpoints {
+			x := ep
+			e.startTask(func() { e.dialLoop(x) })
+		}
+	}
+	if e.listenerSide() {
+		bind := addrFor(publishedHost(e.c), e.c.ServicePort)
+		if e.c.Mode == "tcp" {
+			ln, err := net.Listen("tcp", bind)
+			if err != nil {
+				e.Close()
+				return err
+			}
+			e.tcp = ln
+			e.startTask(e.tcpLoop)
+		} else {
+			a, err := net.ResolveUDPAddr("udp", bind)
+			if err != nil {
+				e.Close()
+				return err
+			}
+			u, err := net.ListenUDP("udp", a)
+			if err != nil {
+				e.Close()
+				return err
+			}
+			e.udp = u
+			e.startTask(e.udpLoop)
+		}
+	}
+	if e.c.Mode == "tun" {
+		if e.c.TUNForward != "" {
+			p, err := startTUNForward(e)
+			if err != nil {
+				e.Close()
+				return fmt.Errorf("TUN forwarding: %w", err)
+			}
+			e.tunProxy = p
+		}
+		e.startTask(e.tunLoop)
+	}
+	e.startTask(e.expireFlows)
+	return nil
+}
+func (e *Engine) recordError(ep, msg string) { e.mu.Lock(); e.errors[ep] = msg; e.mu.Unlock() }
+func (e *Engine) Close() {
+	e.closeOnce.Do(func() {
+		e.cancel()
+		for _, a := range e.acceptors {
+			a.Close()
+		}
+		if e.tcp != nil {
+			e.tcp.Close()
+		}
+		if e.udp != nil {
+			e.udp.Close()
+		}
+		if e.api != nil {
+			e.api.Close()
+		}
+		if e.tunProxy != nil {
+			e.tunProxy.Close()
+		}
+		if e.tun != nil {
+			e.tun.Close()
+		}
+		e.mu.Lock()
+		for _, l := range e.links {
+			l.s.Close()
+		}
+		e.mu.Unlock()
+		e.flowMu.Lock()
+		for _, f := range e.flows {
+			f.mu.Lock()
+			if f.st != nil {
+				f.st.Close()
+			}
+			f.mu.Unlock()
+		}
+		for _, r := range e.remote {
+			r.c.Close()
+		}
+		e.flowMu.Unlock()
+	})
+}
+func (e *Engine) Wait() { e.wg.Wait() }
+func (e *Engine) acceptLoop(ep Endpoint, a Acceptor) {
+	for {
+		s, err := a.Accept(e.ctx)
+		if err != nil {
+			if e.ctx.Err() != nil || errors.Is(err, net.ErrClosed) {
+				return
+			}
+			e.recordError(ep.Transport, err.Error())
+			time.Sleep(100 * time.Millisecond)
+			continue
+		}
+		// Bound unauthenticated sessions; authentication must finish before registration.
+		select {
+		case e.sem <- struct{}{}:
+			e.startTask(func() {
+				defer func() { <-e.sem }()
+				if err := authenticate(e.ctx, s, e.c.Token, true); err != nil {
+					e.recordError(ep.Transport, err.Error())
+					s.Close()
+					return
+				}
+				e.serveLink(ep, s)
+			})
+		default:
+			s.Close()
+			e.recordError(ep.Transport, "handshake capacity reached")
+		}
+	}
+}
+func (e *Engine) dialLoop(ep Endpoint) {
+	retry := time.Duration(300 * time.Millisecond)
+	for e.ctx.Err() == nil {
+		ctx, cancel := context.WithTimeout(e.ctx, 10*time.Second)
+		s, err := dialTransport(ctx, e.c, ep)
+		cancel()
+		if err == nil {
+			err = authenticate(e.ctx, s, e.c.Token, false)
+			if err == nil {
+				retry = 300 * time.Millisecond
+				e.serveLink(ep, s)
+			} else {
+				s.Close()
+			}
+		}
+		if err != nil {
+			e.recordError(ep.Transport, err.Error())
+		}
+		select {
+		case <-e.ctx.Done():
+			return
+		case <-time.After(retry):
+		}
+		if retry < 3*time.Second {
+			retry *= 2
+		}
+	}
+}
+func (e *Engine) serveLink(ep Endpoint, s Session) {
+	if e.ctx.Err() != nil {
+		s.Close()
+		return
+	}
+	l := &link{ep: ep, s: s, online: true, pings: map[uint64]chan time.Time{}}
+	e.mu.Lock()
+	old := e.links[ep.Transport]
+	e.links[ep.Transport] = l
+	delete(e.errors, ep.Transport)
+	e.mu.Unlock()
+	if old != nil {
+		old.s.Close()
+	}
+	log.Printf("authenticated route %s", ep.Transport)
+	ctx, cancel := context.WithCancel(e.ctx)
+	defer cancel()
+	defer s.Close()
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() { defer wg.Done(); e.probeLoop(ctx, l) }()
+	if s.Datagrams() {
+		wg.Add(1)
+		go func() { defer wg.Done(); e.datagramLoop(ctx, l) }()
+	}
+	if _, ok := s.(*dtlsSession); !ok {
+		wg.Add(1)
+		go func() { defer wg.Done(); e.streamLoop(ctx, l) }()
+	}
+	select {
+	case <-e.ctx.Done():
+	case <-s.Done():
+	case <-ctx.Done():
+	}
+	cancel()
+	s.Close()
+	l.mu.Lock()
+	l.online = false
+	l.mu.Unlock()
+	e.mu.Lock()
+	if e.links[ep.Transport] == l {
+		delete(e.links, ep.Transport)
+		e.errors[ep.Transport] = "peer disconnected; reconnecting"
+	}
+	e.mu.Unlock()
+	wg.Wait()
+}
+func (e *Engine) probeLoop(ctx context.Context, l *link) {
+	fail := 0
+	for {
+		start := time.Now()
+		err := e.ping(ctx, l)
+		rtt := float64(time.Since(start)) / float64(time.Millisecond)
+		l.mu.Lock()
+		l.sent++
+		l.recent = append(l.recent, err != nil)
+		sample := rtt
+		if err != nil {
+			sample = -1
+		}
+		l.history = append(l.history, sample)
+		if len(l.history) > 15 {
+			l.history = l.history[len(l.history)-15:]
+		}
+		if len(l.recent) > 20 {
+			l.recent = l.recent[len(l.recent)-20:]
+		}
+		if err != nil {
+			l.failed++
+			l.lastErr = err.Error()
+			fail++
+		} else {
+			if l.rtt == 0 {
+				l.rtt = rtt
+			} else {
+				l.jitter = .8*l.jitter + .2*math.Abs(l.rtt-rtt)
+				l.rtt = .8*l.rtt + .2*rtt
+			}
+			l.lastErr = ""
+			fail = 0
+		}
+		l.mu.Unlock()
+		if fail >= 3 {
+			e.recordError(l.ep.Transport, "three health probes failed")
+			l.s.Close()
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(2 * time.Second):
+		}
+	}
+}
+func (e *Engine) ping(ctx context.Context, l *link) error {
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	if l.s.Datagrams() {
+		id := l.seq.Add(1)
+		ch := make(chan time.Time, 1)
+		l.mu.Lock()
+		l.pings[id] = ch
+		l.mu.Unlock()
+		defer func() { l.mu.Lock(); delete(l.pings, id); l.mu.Unlock() }()
+		if err := l.s.SendDatagram(hdr(dgPing, id, nil)); err != nil {
+			return err
+		}
+		select {
+		case <-ch:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-l.s.Done():
+			return net.ErrClosed
+		}
+	}
+	st, err := l.s.Open(ctx)
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+	st.SetDeadline(time.Now().Add(2 * time.Second))
+	if err = writeAll(st, []byte{opPing}); err != nil {
+		return err
+	}
+	var b [1]byte
+	if _, err = io.ReadFull(st, b[:]); err != nil {
+		return err
+	}
+	if b[0] != opPing {
+		return errors.New("invalid probe response")
+	}
+	return nil
+}
+func (e *Engine) choose() *link {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	var best *link
+	score := math.MaxFloat64
+	for _, l := range e.links {
+		if e.c.Mode == "tcp" {
+			if _, ok := l.s.(*dtlsSession); ok {
+				continue
+			}
+		}
+		v := l.score(e.c.Profile)
+		if v < score {
+			best = l
+			score = v
+		}
+	}
+	if best == nil {
+		return nil
+	}
+	if f := e.links[e.forced]; f != nil && f.score(e.c.Profile) < math.MaxFloat64 {
+		best = f
+	} else if cur := e.links[e.active]; cur != nil && cur.score(e.c.Profile) <= score*1.15 {
+		best = cur
+	}
+	if e.active != best.ep.Transport {
+		if e.active != "" {
+			e.switches.Add(1)
+			e.history = append(e.history, time.Now().Format(time.RFC3339)+" "+e.active+" → "+best.ep.Transport)
+			if len(e.history) > 20 {
+				e.history = e.history[len(e.history)-20:]
+			}
+		}
+		e.active = best.ep.Transport
+	}
+	return best
+}
+func (e *Engine) awaitLink() *link {
+	until := time.NewTimer(3 * time.Second)
+	defer until.Stop()
+	for {
+		if l := e.choose(); l != nil {
+			return l
+		}
+		select {
+		case <-e.ctx.Done():
+			return nil
+		case <-until.C:
+			return nil
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+}
+func (e *Engine) tcpLoop() {
+	for {
+		c, err := e.tcp.Accept()
+		if err != nil {
+			return
+		}
+		select {
+		case e.sem <- struct{}{}:
+			e.startTask(func() {
+				defer func() { <-e.sem }()
+				defer c.Close()
+				l := e.awaitLink()
+				if l == nil {
+					return
+				}
+				ctx, cancel := context.WithTimeout(e.ctx, 5*time.Second)
+				defer cancel()
+				s, err := l.s.Open(ctx)
+				if err != nil {
+					return
+				}
+				defer s.Close()
+				s.SetDeadline(time.Now().Add(8 * time.Second))
+				if writeAll(s, []byte{opTCP}) != nil {
+					return
+				}
+				var ack [1]byte
+				if _, err = io.ReadFull(s, ack[:]); err != nil || ack[0] != 1 {
+					return
+				}
+				s.SetDeadline(time.Time{})
+				e.bridge(c, s, true)
+			})
+		default:
+			c.Close()
+		}
+	}
+}
+func closeWrite(v any) {
+	if c, ok := v.(interface{ CloseWrite() error }); ok {
+		c.CloseWrite()
+	} else if s, ok := v.(Stream); ok {
+		s.Close()
+	}
+}
+func (e *Engine) bridge(a io.ReadWriteCloser, b io.ReadWriteCloser, localInitiator bool) {
+	e.connections.Add(1)
+	e.total.Add(1)
+	defer e.connections.Add(-1)
+	ch := make(chan struct{}, 2)
+	copyFn := func(dst, src io.ReadWriteCloser, count *atomic.Uint64) {
+		buf := make([]byte, 32*1024)
+		for {
+			n, err := src.Read(buf)
+			if n > 0 {
+				if x := writeAll(dst, buf[:n]); x != nil {
+					break
+				}
+				count.Add(uint64(n))
+			}
+			if err != nil {
+				break
+			}
+		}
+		closeWrite(dst)
+		ch <- struct{}{}
+	}
+	// Counters refer to traffic from the listening side to the target, and back.
+	if localInitiator {
+		go copyFn(b, a, &e.up)
+		go copyFn(a, b, &e.down)
+	} else {
+		go copyFn(a, b, &e.up)
+		go copyFn(b, a, &e.down)
+	}
+	select {
+	case <-ch:
+	case <-e.ctx.Done():
+	}
+	select {
+	case <-ch:
+	case <-e.ctx.Done():
+	case <-time.After(15 * time.Second):
+	}
+	a.Close()
+	b.Close()
+}
+func (e *Engine) streamLoop(ctx context.Context, l *link) {
+	for {
+		s, err := l.s.Accept(ctx)
+		if err != nil {
+			return
+		}
+		select {
+		case e.sem <- struct{}{}:
+			e.startTask(func() { defer func() { <-e.sem }(); defer s.Close(); e.handleStream(s) })
+		default:
+			s.Close()
+		}
+	}
+}
+func (e *Engine) handleStream(s Stream) {
+	s.SetDeadline(time.Now().Add(8 * time.Second))
+	var h [1]byte
+	if _, err := io.ReadFull(s, h[:]); err != nil {
+		return
+	}
+	switch h[0] {
+	case opPing:
+		writeAll(s, []byte{opPing})
+		return
+	case opBench:
+		e.handleBench(s)
+		return
+	case opTUN:
+		e.handleTUN(s)
+	case opTCP:
+		if e.listenerSide() || e.c.Mode != "tcp" {
+			writeAll(s, []byte{0})
+			return
+		}
+		c, err := net.DialTimeout("tcp", addrFor(e.c.TargetHost, e.c.TargetPort), 5*time.Second)
+		if err != nil {
+			writeAll(s, []byte{0})
+			return
+		}
+		defer c.Close()
+		if writeAll(s, []byte{1}) != nil {
+			return
+		}
+		s.SetDeadline(time.Time{})
+		e.bridge(c, s, false)
+	case opUDP:
+		if e.listenerSide() || e.c.Mode != "udp" {
+			writeAll(s, []byte{0})
+			return
+		}
+		remote, err := net.ResolveUDPAddr("udp", addrFor(e.c.TargetHost, e.c.TargetPort))
+		if err != nil {
+			return
+		}
+		u, err := net.DialUDP("udp", nil, remote)
+		if err != nil {
+			return
+		}
+		defer u.Close()
+		if writeAll(s, []byte{1}) != nil {
+			return
+		}
+		s.SetDeadline(time.Time{})
+		e.bridgeUDPStream(s, u)
+	}
+}
+func (e *Engine) bridgeUDPStream(s Stream, u *net.UDPConn) {
+	done := make(chan struct{}, 2)
+	go func() {
+		defer func() { done <- struct{}{} }()
+		for {
+			b, err := readPacket(s)
+			if err != nil {
+				return
+			}
+			u.SetWriteDeadline(time.Now().Add(5 * time.Second))
+			if _, err = u.Write(b); err != nil {
+				return
+			}
+			e.up.Add(uint64(len(b)))
+		}
+	}()
+	go func() {
+		defer func() { done <- struct{}{} }()
+		b := make([]byte, 65507)
+		for {
+			u.SetReadDeadline(time.Now().Add(30 * time.Second))
+			n, err := u.Read(b)
+			if err != nil {
+				return
+			}
+			if err = writePacket(s, b[:n]); err != nil {
+				return
+			}
+			e.down.Add(uint64(n))
+		}
+	}()
+	select {
+	case <-done:
+	case <-e.ctx.Done():
+	}
+	s.Close()
+	u.Close()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+	}
+}
+func (e *Engine) udpLoop() {
+	buf := make([]byte, 65507)
+	for {
+		n, a, err := e.udp.ReadFromUDP(buf)
+		if err != nil {
+			return
+		}
+		l := e.choose()
+		if l == nil {
+			e.drops.Add(1)
+			continue
+		}
+		key := a.String()
+		e.flowMu.Lock()
+		f := e.flows[key]
+		if f != nil && f.l != l {
+			delete(e.lookup, udpKey{f.l, f.id})
+			delete(e.flows, key)
+			f.mu.Lock()
+			if f.st != nil {
+				f.st.Close()
+			}
+			f.mu.Unlock()
+			f = nil
+		}
+		if f == nil && len(e.flows) < e.c.MaxStreams {
+			f = &udpFlow{l: l, id: e.flowID.Add(1), addr: a}
+			e.flows[key] = f
+			e.lookup[udpKey{l, f.id}] = f
+			e.total.Add(1)
+		}
+		e.flowMu.Unlock()
+		if f == nil {
+			e.drops.Add(1)
+			continue
+		}
+		f.last.Store(time.Now().UnixNano())
+		if l.s.Datagrams() {
+			if n > maxDatagram {
+				e.drops.Add(1)
+				continue
+			}
+			if err = l.s.SendDatagram(hdr(dgData, f.id, buf[:n])); err != nil {
+				e.drops.Add(1)
+			} else {
+				e.up.Add(uint64(n))
+			}
+		} else {
+			// Stream fallback preserves UDP datagram boundaries; not a gaming-grade
+			// unreliable carrier. Do not retry stale packets after a stream failure.
+			f.mu.Lock()
+			if f.st == nil {
+				ctx, cancel := context.WithTimeout(e.ctx, 2*time.Second)
+				st, er := l.s.Open(ctx)
+				cancel()
+				if er == nil {
+					st.SetDeadline(time.Now().Add(5 * time.Second))
+					er = writeAll(st, []byte{opUDP})
+					var ack [1]byte
+					if er == nil {
+						_, er = io.ReadFull(st, ack[:])
+						if ack[0] != 1 {
+							er = errors.New("UDP target rejected")
+						}
+					}
+					if er == nil {
+						st.SetDeadline(time.Time{})
+						f.st = st
+						e.startTask(func() { e.udpStreamReplies(f, st) })
+					} else {
+						st.Close()
+					}
+				}
+			}
+			if f.st != nil {
+				if err = writePacket(f.st, buf[:n]); err != nil {
+					f.st.Close()
+					f.st = nil
+					e.drops.Add(1)
+				} else {
+					e.up.Add(uint64(n))
+				}
+			} else {
+				e.drops.Add(1)
+			}
+			f.mu.Unlock()
+		}
+	}
+}
+func (e *Engine) udpStreamReplies(f *udpFlow, s Stream) {
+	defer s.Close()
+	for {
+		b, err := readPacket(s)
+		if err != nil {
+			return
+		}
+		if _, err = e.udp.WriteToUDP(b, f.addr); err != nil {
+			return
+		}
+		f.last.Store(time.Now().UnixNano())
+		e.down.Add(uint64(len(b)))
+	}
+}
+func (e *Engine) datagramLoop(ctx context.Context, l *link) {
+	for {
+		b, err := l.s.RecvDatagram(ctx)
+		if err != nil {
+			return
+		}
+		typ, id, p, ok := datagram(b)
+		if !ok {
+			e.drops.Add(1)
+			continue
+		}
+		switch typ {
+		case dgPing:
+			l.s.SendDatagram(hdr(dgPong, id, nil))
+		case dgPong:
+			l.mu.Lock()
+			if ch := l.pings[id]; ch != nil {
+				select {
+				case ch <- time.Now():
+				default:
+				}
+			}
+			l.mu.Unlock()
+		case dgReply:
+			if !e.listenerSide() || e.c.Mode != "udp" || e.udp == nil {
+				continue
+			}
+			e.flowMu.Lock()
+			f := e.lookup[udpKey{l, id}]
+			e.flowMu.Unlock()
+			if f != nil {
+				if _, err = e.udp.WriteToUDP(p, f.addr); err == nil {
+					e.down.Add(uint64(len(p)))
+					f.last.Store(time.Now().UnixNano())
+				}
+			}
+		case dgData:
+			if !e.listenerSide() && e.c.Mode == "udp" {
+				e.remoteDatagram(l, id, p)
+			}
+		}
+	}
+}
+func (e *Engine) remoteDatagram(l *link, id uint64, p []byte) {
+	key := udpKey{l, id}
+	e.flowMu.Lock()
+	f := e.remote[key]
+	if f == nil && len(e.remote) < e.c.MaxStreams {
+		a, err := net.ResolveUDPAddr("udp", addrFor(e.c.TargetHost, e.c.TargetPort))
+		if err == nil {
+			c, err := net.DialUDP("udp", nil, a)
+			if err == nil {
+				f = &remoteFlow{c: c}
+				f.last.Store(time.Now().UnixNano())
+				e.remote[key] = f
+				e.startTask(func() { e.remoteReplies(key, f) })
+			}
+		}
+	}
+	e.flowMu.Unlock()
+	if f == nil {
+		e.drops.Add(1)
+		return
+	}
+	f.last.Store(time.Now().UnixNano())
+	f.c.SetWriteDeadline(time.Now().Add(time.Second))
+	if _, err := f.c.Write(p); err == nil {
+		e.up.Add(uint64(len(p)))
+	}
+}
+func (e *Engine) remoteReplies(key udpKey, f *remoteFlow) {
+	defer f.c.Close()
+	defer func() {
+		e.flowMu.Lock()
+		if e.remote[key] == f {
+			delete(e.remote, key)
+		}
+		e.flowMu.Unlock()
+	}()
+	p := make([]byte, 65507)
+	for {
+		f.c.SetReadDeadline(time.Now().Add(30 * time.Second))
+		n, err := f.c.Read(p)
+		if err != nil {
+			return
+		}
+		if n > maxDatagram {
+			e.drops.Add(1)
+			continue
+		}
+		if key.l.s.SendDatagram(hdr(dgReply, key.id, p[:n])) != nil {
+			return
+		}
+		e.down.Add(uint64(n))
+		f.last.Store(time.Now().UnixNano())
+	}
+}
+func (e *Engine) expireFlows() {
+	tick := time.NewTicker(5 * time.Second)
+	defer tick.Stop()
+	for {
+		select {
+		case <-e.ctx.Done():
+			return
+		case <-tick.C:
+			cutoff := time.Now().Add(-30 * time.Second).UnixNano()
+			e.flowMu.Lock()
+			for k, f := range e.flows {
+				if f.last.Load() < cutoff {
+					delete(e.flows, k)
+					delete(e.lookup, udpKey{f.l, f.id})
+					f.mu.Lock()
+					if f.st != nil {
+						f.st.Close()
+					}
+					f.mu.Unlock()
+				}
+			}
+			for k, f := range e.remote {
+				if f.last.Load() < cutoff {
+					delete(e.remote, k)
+					f.c.Close()
+				}
+			}
+			e.flowMu.Unlock()
+		}
+	}
+}
+func (e *Engine) Status() Stats {
+	chosen := e.choose()
+	active := ""
+	if chosen != nil {
+		active = chosen.ep.Transport
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	s := Stats{Name: e.c.Name, Role: e.c.Role, Direction: e.c.Direction, Mode: e.c.Mode, Profile: e.c.Profile, Active: active, Connections: e.connections.Load(), Total: e.total.Load(), Upload: e.up.Load(), Download: e.down.Load(), Drops: e.drops.Load(), Switches: e.switches.Load(), Uptime: int64(time.Since(e.started).Seconds())}
+	s.Forced = e.forced
+	s.FailoverHistory = append([]string(nil), e.history...)
+	for _, ep := range e.c.Endpoints {
+		if l := e.links[ep.Transport]; l != nil {
+			s.Routes = append(s.Routes, l.state())
+		} else {
+			s.Routes = append(s.Routes, RouteState{Transport: ep.Transport, Address: ep.Address, Error: e.errors[ep.Transport]})
+		}
+		if s.LastError == "" {
+			s.LastError = e.errors[ep.Transport]
+		}
+	}
+	return s
+}
+func (e *Engine) handleBench(s Stream) {
+	var h [4]byte
+	if _, err := io.ReadFull(s, h[:]); err != nil {
+		return
+	}
+	n := int64(binary.BigEndian.Uint32(h[:]))
+	if n < 1 || n > 8<<20 {
+		return
+	}
+	s.SetDeadline(time.Now().Add(15 * time.Second))
+	if _, err := io.CopyN(io.Discard, s, n); err != nil {
+		return
+	}
+	if writeAll(s, []byte{1}) != nil {
+		return
+	}
+	buf := make([]byte, 32*1024)
+	for n > 0 {
+		a := int64(len(buf))
+		if a > n {
+			a = n
+		}
+		if writeAll(s, buf[:a]) != nil {
+			return
+		}
+		n -= a
+	}
+}
+
+type BenchResult struct {
+	Transport    string  `json:"transport"`
+	UploadMbps   float64 `json:"upload_mbps"`
+	DownloadMbps float64 `json:"download_mbps"`
+	RTT          float64 `json:"probe_rtt_ms"`
+	Error        string  `json:"error,omitempty"`
+}
+
+func (e *Engine) Benchmark() BenchResult {
+	l := e.choose()
+	if l == nil {
+		return BenchResult{Error: "no authenticated route"}
+	}
+	if _, ok := l.s.(*dtlsSession); ok {
+		return BenchResult{Transport: l.ep.Transport, Error: "throughput benchmark is stream-only; datagram health measured separately"}
+	}
+	ctx, cancel := context.WithTimeout(e.ctx, 15*time.Second)
+	defer cancel()
+	s, err := l.s.Open(ctx)
+	if err != nil {
+		return BenchResult{Error: err.Error()}
+	}
+	defer s.Close()
+	s.SetDeadline(time.Now().Add(15 * time.Second))
+	const n = 4 << 20
+	var h [5]byte
+	h[0] = opBench
+	binary.BigEndian.PutUint32(h[1:], n)
+	if err = writeAll(s, h[:]); err != nil {
+		return BenchResult{Error: err.Error()}
+	}
+	b := make([]byte, 32*1024)
+	start := time.Now()
+	for i := 0; i < n; i += len(b) {
+		if err = writeAll(s, b); err != nil {
+			return BenchResult{Error: err.Error()}
+		}
+	}
+	var ack [1]byte
+	if _, err = io.ReadFull(s, ack[:]); err != nil || ack[0] != 1 {
+		return BenchResult{Error: "benchmark upload failed"}
+	}
+	up := float64(n) * 8 / time.Since(start).Seconds() / 1e6
+	start = time.Now()
+	if _, err = io.CopyN(io.Discard, s, n); err != nil {
+		return BenchResult{Error: err.Error()}
+	}
+	return BenchResult{Transport: l.ep.Transport, UploadMbps: up, DownloadMbps: float64(n) * 8 / time.Since(start).Seconds() / 1e6, RTT: l.state().RTT}
+}
+func (e *Engine) LocalAPI(path string) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		return err
+	}
+	os.Remove(path)
+	ln, err := net.Listen("unix", path)
+	if err != nil {
+		return err
+	}
+	os.Chmod(path, 0600)
+	e.api = ln
+	e.startTask(func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			select {
+			case e.sem <- struct{}{}:
+				e.startTask(func() {
+					defer func() { <-e.sem }()
+					defer c.Close()
+					c.SetDeadline(time.Now().Add(20 * time.Second))
+					e.handleAPI(c)
+				})
+			default:
+				c.Close()
+			}
+		}
+	})
+	return nil
+}
+
+func (e *Engine) handleAPI(c io.ReadWriter) {
+	var req struct {
+		Action string `json:"action"`
+		Route  string `json:"route"`
+	}
+	if json.NewDecoder(io.LimitReader(c, 1024)).Decode(&req) != nil {
+		return
+	}
+	if req.Action == "benchmark" {
+		json.NewEncoder(c).Encode(e.Benchmark())
+	} else if req.Action == "route" {
+		e.mu.Lock()
+		if req.Route == "" {
+			e.forced = ""
+		} else if l := e.links[req.Route]; l != nil && l.state().Online {
+			e.forced = req.Route
+		}
+		e.mu.Unlock()
+		json.NewEncoder(c).Encode(e.Status())
+	} else {
+		json.NewEncoder(c).Encode(e.Status())
+	}
+}

@@ -1,0 +1,13 @@
+Mekrov 0.2.0-rc1 local preflight, NOT production acceptance
+- All Go integration regression tests passed (including 100 concurrent
+  new Mekrov Noise TCP connections, all TCP/UDP carriers, direct/reverse,
+  Smart failover, wrong token rejection, TUN forwarding proxy, overlay
+  IPv4/IPv6 packet engine, FRP QUIC TCP/UDP, test plan pairing).
+- Noise record test verified encrypted wire bytes did not contain the
+  plaintext payload. Authentication uses Noise NKpsk0 and AEAD.
+- Race detector integration matrix passed and go vet passed.
+- Real-host tests pending. SSH to both authorized VPS endpoints was
+  unreachable from the cloud environment. No live server was modified.
+- Real systemd/TUN/Unix socket and two-host WAN requirements will be checked
+  by the embedded isolated verification suite. Its output determines
+  whether this candidate may be released as final.

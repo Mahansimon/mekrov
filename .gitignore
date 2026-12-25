@@ -1,0 +1,6 @@
+/mekrov
+/payload/
+/Mekrov-*.sh
+*.log
+*.key
+*.pem

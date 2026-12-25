@@ -1,0 +1,1389 @@
+package main
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"log"
+	"math"
+	"net"
+	"os"
+	"os/exec"
+	"os/signal"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+
+	"golang.org/x/term"
+)
+
+const configRoot = "/etc/mekrov"
+const unitRoot = "/etc/systemd/system"
+const installedExe = "/opt/mekrov/mekrov"
+const serviceGroup = "mekrovd"
+
+var reader = bufio.NewReader(os.Stdin)
+var colors = map[string]string{"white": "232;239;247", "dim": "124;142;160", "blue": "101;201;246", "ice": "159;222;248", "gold": "236;191;112", "green": "87;221;157", "red": "242;125;124", "rule": "52;70;88"}
+
+func color(s, k string, bold bool) string {
+	if !term.IsTerminal(int(os.Stdout.Fd())) || os.Getenv("NO_COLOR") != "" {
+		return s
+	}
+	b := "22"
+	if bold {
+		b = "1"
+	}
+	return "\033[" + b + ";38;2;" + colors[k] + "m" + s + "\033[0m"
+}
+func text(s, k string) { fmt.Println(color(s, k, false)) }
+func columns() int {
+	w, _, e := term.GetSize(int(os.Stdout.Fd()))
+	if e != nil || w < 32 {
+		return 48
+	}
+	if w > 80 {
+		return 80
+	}
+	return w
+}
+func rule()            { text(strings.Repeat("━", columns()-2), "rule") }
+func heading(s string) { fmt.Println(color("▰ ", "blue", true) + color(s, "white", true)); rule() }
+func redraw() {
+	if term.IsTerminal(int(os.Stdout.Fd())) && os.Getenv("TERM") != "dumb" {
+		fmt.Print("\033[2J\033[H")
+	}
+}
+func header(s, sub string) {
+	fmt.Println()
+	fmt.Println(color("MEKROV", "ice", true) + color(" / "+s, "white", true))
+	text(sub, "dim")
+	rule()
+}
+func title(s, sub string) {
+	redraw()
+	header(s, sub)
+}
+func wrapText(s string, w int) []string {
+	var rows []string
+	line := ""
+	for _, word := range strings.Fields(s) {
+		if line != "" && len([]rune(line+" "+word)) > w {
+			rows = append(rows, line)
+			line = ""
+		}
+		if line != "" {
+			line += " "
+		}
+		line += word
+	}
+	if line != "" {
+		rows = append(rows, line)
+	}
+	return rows
+}
+func opt(n int, ico, label, sub string) {
+	fmt.Println(color(fmt.Sprintf("   %02d", n), "dim", true) + color("  "+ico+" ", "blue", false) + color(label, "white", true))
+	if sub != "" {
+		remaining := columns() - 12
+		if remaining < 20 {
+			remaining = 20
+		}
+		for _, line := range wrapText(sub, remaining) {
+			text("          "+line, "dim")
+		}
+	}
+}
+func prompt(s, def string) (string, error) {
+	fmt.Print(color("  › ", "blue", true) + s)
+	if def != "" {
+		fmt.Print(color(" ["+def+"]", "dim", false))
+	}
+	fmt.Print(": ")
+	v, e := reader.ReadString('\n')
+	if e != nil && v == "" {
+		return "", io.EOF
+	}
+	v = strings.TrimSpace(v)
+	if v == "" {
+		v = def
+	}
+	if v == "q" {
+		return "", errors.New("cancelled")
+	}
+	return v, nil
+}
+func choose(s, def string, allowed ...string) (string, error) {
+	numbered := false
+	if len(allowed) > 1 && allowed[0] != "y" {
+		if _, e := strconv.Atoi(allowed[0]); e != nil {
+			numbered = true
+		}
+	}
+	pdef := def
+	if numbered {
+		for i, a := range allowed {
+			label, desc := a, ""
+			if a == "reverse" {
+				label, desc = "Reverse", "Iran listens / foreign connects"
+			} else if a == "direct" {
+				label, desc = "Direct", "Client publishes / server target"
+			} else if a == "tcp" || a == "udp" {
+				label = strings.ToUpper(a)
+			}
+			opt(i+1, "◇", label, desc)
+			if a == def {
+				pdef = strconv.Itoa(i + 1)
+			}
+		}
+	}
+	for {
+		v, e := prompt(s, pdef)
+		if e != nil {
+			return "", e
+		}
+		if numbered {
+			if n, er := strconv.Atoi(v); er == nil && n > 0 && n <= len(allowed) {
+				return allowed[n-1], nil
+			}
+		}
+		for _, a := range allowed {
+			if v == a || v == strings.TrimLeft(a, "0") {
+				return a, nil
+			}
+		}
+		text("  Choose a listed value.", "red")
+	}
+}
+func portAsk(s string, d int) (int, error) {
+	for {
+		v, e := prompt(s, strconv.Itoa(d))
+		if e != nil {
+			return 0, e
+		}
+		n, err := strconv.Atoi(v)
+		if err == nil && validPort(n) {
+			return n, nil
+		}
+		text("  Port must be between 1 and 65535.", "red")
+	}
+}
+func confirm(s string) bool { v, e := choose(s+" (y/n)", "n", "y", "n"); return e == nil && v == "y" }
+func pause() {
+	fmt.Print(color("\n  Press Enter to continue…", "dim", false))
+	reader.ReadString('\n')
+}
+func runCmd(args ...string) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, args[0], args[1:]...)
+	out, e := cmd.CombinedOutput()
+	if e != nil {
+		return string(out), fmt.Errorf("%s: %w: %s", args[0], e, strings.TrimSpace(string(out)))
+	}
+	return string(out), nil
+}
+func unit(name string) string       { return "mekrov@" + name + ".service" }
+func confPath(name string) string   { return filepath.Join(configRoot, name, "config.json") }
+func socketPath(name string) string { return filepath.Join("/run", "mekrov-"+name, "control.sock") }
+func names() []string {
+	dirs, _ := os.ReadDir(configRoot)
+	var r []string
+	for _, d := range dirs {
+		if d.IsDir() && safeName.MatchString(d.Name()) {
+			if _, e := os.Stat(confPath(d.Name())); e == nil {
+				r = append(r, d.Name())
+			}
+		}
+	}
+	return r
+}
+func api(name, action string, out any) error {
+	c, e := net.DialTimeout("unix", socketPath(name), time.Second)
+	if e != nil {
+		return e
+	}
+	defer c.Close()
+	c.SetDeadline(time.Now().Add(20 * time.Second))
+	if e = json.NewEncoder(c).Encode(map[string]string{"action": action}); e != nil {
+		return e
+	}
+	return json.NewDecoder(c).Decode(out)
+}
+func status(name string) (Stats, error) { var s Stats; e := api(name, "status", &s); return s, e }
+func unitText(c Config) string {
+	name := c.Name
+	caps := "CAP_NET_BIND_SERVICE"
+	private := "true"
+	if c.Mode == "tun" {
+		caps += " CAP_NET_ADMIN"
+		private = "false"
+	}
+	return fmt.Sprintf(`[Unit]
+Description=Mekrov tunnel %s
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=60
+StartLimitBurst=5
+[Service]
+Type=simple
+User=mekrovd
+Group=mekrovd
+ExecStart=%s daemon --config %s --socket %s
+RuntimeDirectory=mekrov-%s
+RuntimeDirectoryMode=0750
+Restart=on-failure
+RestartSec=2
+TimeoutStopSec=15
+LimitNOFILE=65536
+UMask=0077
+NoNewPrivileges=true
+CapabilityBoundingSet=%s
+AmbientCapabilities=%s
+PrivateTmp=true
+PrivateDevices=%s
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+RestrictRealtime=true
+LockPersonality=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+[Install]
+WantedBy=multi-user.target
+`, name, installedExe, confPath(name), socketPath(name), name, caps, caps, private)
+}
+func sys(args ...string) error { _, e := runCmd(append([]string{"systemctl"}, args...)...); return e }
+func installed() bool          { _, e := os.Stat("/run/systemd/system"); return e == nil }
+func ensureRoot() error {
+	if os.Geteuid() != 0 {
+		return errors.New("run with sudo/root to manage services")
+	}
+	if !installed() {
+		return errors.New("running systemd is required for install/management; use daemon for foreground testing")
+	}
+	return nil
+}
+func setConfigPermissions(name string) error {
+	out, e := runCmd("getent", "group", serviceGroup)
+	if e != nil {
+		return e
+	}
+	p := strings.Split(strings.TrimSpace(out), ":")
+	if len(p) < 3 {
+		return errors.New("service group missing")
+	}
+	gid, e := strconv.Atoi(p[2])
+	if e != nil {
+		return e
+	}
+	dir := filepath.Dir(confPath(name))
+	for _, d := range []string{configRoot, dir} {
+		if e = os.Chown(d, 0, gid); e != nil {
+			return e
+		}
+		if e = os.Chmod(d, 0750); e != nil {
+			return e
+		}
+	}
+	if e = os.Chown(confPath(name), 0, gid); e != nil {
+		return e
+	}
+	return os.Chmod(confPath(name), 0640)
+}
+func backupConfig(name string) (string, error) {
+	p := confPath(name)
+	b, e := os.ReadFile(p)
+	if e != nil {
+		return "", e
+	}
+	dir := "/var/lib/mekrov/backups"
+	if e = os.MkdirAll(dir, 0700); e != nil {
+		return "", e
+	}
+	f, e := os.CreateTemp(dir, name+"-*.json")
+	if e != nil {
+		return "", e
+	}
+	defer f.Close()
+	f.Chmod(0600)
+	_, e = f.Write(b)
+	return f.Name(), e
+}
+
+const lastInstallError = "/var/lib/mekrov/last-install-error.txt"
+
+func scrubInstallLog(c Config, s string) string {
+	for _, secret := range []string{c.Token, c.KeyPEM, c.NoisePrivate} {
+		if secret != "" {
+			s = strings.ReplaceAll(s, secret, "[REDACTED]")
+		}
+	}
+	return safeLog(s)
+}
+
+type localPort struct {
+	port  int
+	proto string
+}
+
+func requestedPorts(c Config) []localPort {
+	var out []localPort
+	if c.Role == "server" {
+		for _, ep := range c.Endpoints {
+			_, ps, _ := net.SplitHostPort(ep.Address)
+			p, _ := strconv.Atoi(ps)
+			proto := "tcp"
+			if isUDPTransport(ep.Transport) {
+				proto = "udp"
+			}
+			out = append(out, localPort{p, proto})
+		}
+	}
+	if c.Mode != "tun" && (c.Role == "server" && c.Direction == "reverse" || c.Role == "client" && c.Direction == "direct") {
+		out = append(out, localPort{c.ServicePort, c.Mode})
+	}
+	if c.Mode == "tun" && c.TUNForward != "" && tunPublishedSide(c) {
+		out = append(out, localPort{c.ServicePort, c.TUNForward})
+	}
+	return out
+}
+func currentPID(n string) string {
+	out, e := runCmd("systemctl", "show", unit(n), "--property=MainPID", "--value")
+	if e != nil {
+		return ""
+	}
+	p := strings.TrimSpace(out)
+	if p == "0" {
+		return ""
+	}
+	return p
+}
+func portPreflight(c Config, own string) error { return checkLocalPorts(requestedPorts(c), own) }
+func checkLocalPorts(ports []localPort, own string) error {
+	for _, p := range ports {
+		arg := "-ltnp"
+		if p.proto == "udp" {
+			arg = "-lunp"
+		}
+		out, e := runCmd("ss", "-H", arg)
+		if e != nil {
+			continue
+		} // actual bind failures still reported during startup.
+		for _, row := range strings.Split(out, "\n") {
+			v := strings.Fields(row)
+			if len(v) < 4 {
+				continue
+			}
+			i := 3
+			if v[0] == "tcp" || v[0] == "udp" {
+				i = 4
+			}
+			if len(v) <= i || !strings.HasSuffix(v[i], ":"+strconv.Itoa(p.port)) {
+				continue
+			}
+			if own != "" && strings.Contains(row, "pid="+own+",") {
+				continue
+			}
+			return fmt.Errorf("Port %d/%s is already occupied: %s", p.port, p.proto, safeLog(strings.TrimSpace(row)))
+		}
+	}
+	return nil
+}
+func failureEvidence(c Config, reason error) string {
+	state, _ := runCmd("systemctl", "show", unit(c.Name), "--property=ActiveState,SubState,Result,ExecMainCode,ExecMainStatus,MainPID")
+	logText, _ := runCmd("journalctl", "-u", unit(c.Name), "-n", "35", "--no-pager", "-o", "short-iso")
+	msg := "Mekrov install failed: " + reason.Error() + "\n" + state + "\n" + logText
+	return scrubInstallLog(c, msg)
+}
+func install(c Config, ephemeral ...bool) error {
+	if e := ensureRoot(); e != nil {
+		return e
+	}
+	if e := c.Validate(); e != nil {
+		return e
+	}
+	if c.Mode == "tun" {
+		if _, e := os.Stat("/dev/net/tun"); e != nil {
+			return errors.New("Linux TUN device unavailable on this host; no config changed")
+		}
+	}
+	p := confPath(c.Name)
+	exists := false
+	old, e := os.ReadFile(p)
+	if e == nil {
+		exists = true
+	} else if !os.IsNotExist(e) {
+		return e
+	}
+	up := filepath.Join(unitRoot, unit(c.Name))
+	var prevUnit []byte
+	if b, er := os.ReadFile(up); er == nil {
+		prevUnit = b
+		if !exists {
+			return errors.New("service unit already exists outside this manager")
+		}
+	}
+	if e = portPreflight(c, currentPID(c.Name)); e != nil {
+		return e
+	}
+	if exists && !confirm("Replace selected tunnel? Backup and brief restart") {
+		return errors.New("cancelled")
+	}
+	wasActive, wasEnabled := false, false
+	if exists {
+		_, er := runCmd("systemctl", "is-active", unit(c.Name))
+		wasActive = er == nil
+		_, er = runCmd("systemctl", "is-enabled", unit(c.Name))
+		wasEnabled = er == nil
+		if _, e = backupConfig(c.Name); e != nil {
+			return e
+		}
+	}
+	rollback := func() string {
+		var fails []string
+		if er := sys("stop", unit(c.Name)); er != nil && exists {
+			fails = append(fails, "stop: "+er.Error())
+		}
+		if exists {
+			if er := os.WriteFile(p, old, 0600); er != nil {
+				fails = append(fails, "config restore: "+er.Error())
+			}
+			if er := setConfigPermissions(c.Name); er != nil {
+				fails = append(fails, "permissions: "+er.Error())
+			}
+		} else {
+			sys("disable", unit(c.Name))
+			os.Remove(p)
+		}
+		if prevUnit != nil {
+			if er := os.WriteFile(up, prevUnit, 0644); er != nil {
+				fails = append(fails, "unit restore: "+er.Error())
+			}
+		} else {
+			os.Remove(up)
+		}
+		if er := sys("daemon-reload"); er != nil {
+			fails = append(fails, "reload: "+er.Error())
+		}
+		if exists && wasEnabled {
+			if er := sys("enable", unit(c.Name)); er != nil {
+				fails = append(fails, "enable: "+er.Error())
+			}
+		} else if exists {
+			sys("disable", unit(c.Name))
+		}
+		if wasActive {
+			if er := sys("start", unit(c.Name)); er != nil {
+				fails = append(fails, "start prior unit: "+er.Error())
+			}
+		}
+		if len(fails) > 0 {
+			return "Rollback incomplete: " + strings.Join(fails, "; ")
+		}
+		if exists {
+			return "Previous selected tunnel restored."
+		}
+		return "Failed new instance removed; other services unchanged."
+	}
+	fail := func(err error) error {
+		evidence := failureEvidence(c, err)
+		result := rollback()
+		os.MkdirAll(filepath.Dir(lastInstallError), 0700)
+		os.WriteFile(lastInstallError, []byte(evidence+"\n"+result+"\n"), 0600)
+		return errors.New(evidence + "\n" + result)
+	}
+	if exists && wasActive {
+		if e = sys("stop", unit(c.Name)); e != nil {
+			return e
+		}
+	}
+	if e = writeConfig(p, c); e != nil {
+		return fail(e)
+	}
+	if e = setConfigPermissions(c.Name); e != nil {
+		return fail(e)
+	}
+	if e = os.WriteFile(up, []byte(unitText(c)), 0644); e != nil {
+		return fail(e)
+	}
+	if e = sys("daemon-reload"); e != nil {
+		return fail(e)
+	}
+	// Start first, verify actual daemon's management socket, only then enable.
+	if e = sys("start", unit(c.Name)); e != nil {
+		return fail(e)
+	}
+	deadline := time.Now().Add(12 * time.Second)
+	ready := false
+	for time.Now().Before(deadline) {
+		if _, er := status(c.Name); er == nil {
+			ready = true
+			break
+		}
+		time.Sleep(250 * time.Millisecond)
+	}
+	if !ready {
+		return fail(errors.New("daemon never became ready; see precise service evidence below"))
+	}
+	if len(ephemeral) == 0 || !ephemeral[0] {
+		if e = sys("enable", unit(c.Name)); e != nil {
+			return fail(e)
+		}
+	}
+	os.Remove(lastInstallError)
+	return nil
+}
+func showLink(c Config) {
+	p, e := makePair(c)
+	if e != nil {
+		text(e.Error(), "red")
+		return
+	}
+	heading("PAIRING LINK")
+	text("  Copy the full line to the client server.", "ice")
+	text("  Treat the pairing link as a password.", "gold")
+	fmt.Println(p)
+}
+func qualityBar(r RouteState) string {
+	if !r.Online || r.Sent == 0 {
+		return color(strings.Repeat("━", 24), "rule", false)
+	}
+	score := 100 / (1 + r.RTT/100 + r.Jitter/20 + r.Loss/5)
+	n := int(math.Round(24 * score / 100))
+	if n < 0 {
+		n = 0
+	}
+	if n > 24 {
+		n = 24
+	}
+	k := "green"
+	if score < 65 {
+		k = "gold"
+	}
+	return color(strings.Repeat("━", n), k, true) + color(strings.Repeat("━", 24-n), "rule", false)
+}
+func spark(vals []float64) string {
+	if len(vals) == 0 {
+		return "No measurements yet"
+	}
+	top := 1.0
+	for _, v := range vals {
+		if v > top {
+			top = v
+		}
+	}
+	levels := []rune("▁▂▃▄▅▆▇█")
+	var b strings.Builder
+	for _, v := range vals {
+		if v < 0 {
+			b.WriteRune('×')
+		} else {
+			n := int(math.Round(v / top * 7))
+			if n > 7 {
+				n = 7
+			}
+			b.WriteRune(levels[n])
+		}
+	}
+	return b.String()
+}
+func showStatus(s Stats, embedded ...bool) {
+	if len(embedded) > 0 && embedded[0] {
+		header("SMART TUNNELING", "Live measured state · "+s.Name)
+	} else {
+		title("SMART TUNNELING", "Live measured state · "+s.Name)
+	}
+	if s.Active == "" {
+		text("  ○ WAITING FOR AUTHENTICATED PEER", "gold")
+	} else {
+		text("  ● ACTIVE  "+transLabel(s.Active), "green")
+	}
+	policy := "AUTO"
+	if s.Forced != "" {
+		policy = "MANUAL / fallback allowed"
+	}
+	fmt.Printf("  %s  │  %s  │  %d sessions\n", policy, s.Profile, s.Connections)
+	heading("LIVE ROUTE TOPOLOGY")
+	if s.Active != "" {
+		fmt.Println(color("  [NODE] ", "ice", true) + color("━━━━━━━━ ◆ ━━━━━━━━", "blue", true) + color(" [PEER]", "ice", true))
+		text("          "+transLabel(s.Active)+" · selected", "dim")
+	}
+	for _, r := range s.Routes {
+		if r.Transport != s.Active && r.Online {
+			text("      ╰┄┄┄○ "+transLabel(r.Transport)+" · reserve", "dim")
+		}
+	}
+	heading("ROUTE QUALITY")
+	for _, r := range s.Routes {
+		col, state := "red", "WAITING"
+		if r.Online {
+			col, state = "blue", "READY"
+			if r.Transport == s.Active {
+				col, state = "green", "ACTIVE"
+			}
+		}
+		fmt.Println(color("  ◆ ", col, true) + color(transLabel(r.Transport)+"  "+state, col, true))
+		if r.Online && r.Sent > 0 {
+			fmt.Printf("    RTT %.1f ms · Jitter %.1f ms\n", r.RTT, r.Jitter)
+			fmt.Println("    " + qualityBar(r))
+			fmt.Printf("    Probe loss %.1f%% (%d probes)\n", r.Loss, r.Sent)
+		} else {
+			text("    No current authenticated measurement.", "dim")
+		}
+		if r.Error != "" {
+			text("    "+safeLog(r.Error), "gold")
+		}
+	}
+	rule()
+	fmt.Printf("  Up %.2f MiB · Down %.2f MiB\n", float64(s.Upload)/1048576, float64(s.Download)/1048576)
+	fmt.Printf("  UDP drops %d · Failovers %d\n", s.Drops, s.Switches)
+}
+func setRoute(n, t string) (Stats, error) {
+	var s Stats
+	c, e := net.DialTimeout("unix", socketPath(n), time.Second)
+	if e != nil {
+		return s, e
+	}
+	defer c.Close()
+	c.SetDeadline(time.Now().Add(5 * time.Second))
+	if e = json.NewEncoder(c).Encode(map[string]string{"action": "route", "route": t}); e != nil {
+		return s, e
+	}
+	e = json.NewDecoder(c).Decode(&s)
+	return s, e
+}
+func smartMenu(n string) error {
+	for {
+		s, e := status(n)
+		if e != nil {
+			return e
+		}
+		showStatus(s)
+		heading("CONTROL")
+		opt(1, "◎", "Auto Policy", "Automatic selection / recovery")
+		opt(2, "↔", "Manual Route", "Choose an authenticated route")
+		opt(3, "↻", "Refresh Measurements", "Read live probes")
+		opt(4, "▥", "Failover History", "Actual route changes")
+		opt(0, "×", "Back", "")
+		v, e := choose("Select", "0", "0", "1", "2", "3", "4")
+		if e != nil {
+			return e
+		}
+		switch v {
+		case "0":
+			return nil
+		case "1":
+			if _, e = setRoute(n, ""); e != nil {
+				return e
+			}
+		case "2":
+			var routes []RouteState
+			for _, r := range s.Routes {
+				if r.Online {
+					routes = append(routes, r)
+					opt(len(routes), "◇", transLabel(r.Transport), "")
+				}
+			}
+			if len(routes) == 0 {
+				text("No online route.", "gold")
+				pause()
+				continue
+			}
+			i, e := prompt("Route", "1")
+			if e != nil {
+				return e
+			}
+			j, er := strconv.Atoi(i)
+			if er != nil || j < 1 || j > len(routes) {
+				continue
+			}
+			if _, e = setRoute(n, routes[j-1].Transport); e != nil {
+				return e
+			}
+		case "3":
+			time.Sleep(2 * time.Second)
+		case "4":
+			if len(s.FailoverHistory) == 0 {
+				text("  No recorded switches.", "dim")
+			}
+			for _, h := range s.FailoverHistory {
+				text(h, "dim")
+			}
+			pause()
+		}
+	}
+}
+func showGaming(s Stats) {
+	title("GAMING PROFILE", s.Name+" · measured recent probes")
+	for _, r := range s.Routes {
+		if r.Transport == s.Active {
+			fmt.Printf("  %s  %s\n", color(fmt.Sprintf("%.1f ms", r.RTT), "ice", true), color(transLabel(r.Transport), "blue", true))
+			fmt.Printf("  Jitter %.1f ms  │  Probe loss %.1f%%\n", r.Jitter, r.Loss)
+			heading("LATENCY / RECENT PROBES")
+			fmt.Println("  " + color(spark(r.History), "blue", true))
+			text("  × = timed-out probe", "dim")
+		}
+	}
+	if s.Active == "" {
+		text("  No authenticated route yet.", "gold")
+	}
+	heading("ACTIVE PROFILE")
+	fmt.Printf("  Policy: %s\n  Transport: %s\n  Sessions: %d\n", s.Profile, transLabel(s.Active), s.Connections)
+	text("  Native datagrams are preferred for gaming UDP.", "dim")
+}
+func selectTunnel() (string, error) {
+	ns := names()
+	if len(ns) == 0 {
+		return "", errors.New("no configured tunnels")
+	}
+	for i, n := range ns {
+		opt(i+1, "◇", n, "")
+	}
+	for {
+		v, e := prompt("Select tunnel", "1")
+		if e != nil {
+			return "", e
+		}
+		n, er := strconv.Atoi(v)
+		if er == nil && n > 0 && n <= len(ns) {
+			return ns[n-1], nil
+		}
+	}
+}
+func transportSelect(mode string) (string, error) {
+	heading("AUTO / POLICY")
+	opt(1, "◎", "Smart Auto", "Measure, select & recover")
+	heading("TRANSPORT")
+	choices := []string{"smart", "tcp-tls", "wss", "h2", "quic", "quic-datagram", "dtls", "kcp-auto", "mekrov-tcp", "h3"}
+	for i, t := range choices[1:] {
+		d := ""
+		if t == "mekrov-tcp" {
+			d = "Noise NKpsk0 · X25519 / ChaCha20-Poly1305"
+		}
+		if t == "kcp-auto" {
+			d = "Measured FEC / no-FEC lane switching"
+		}
+		if t == "quic-datagram" {
+			d = "Gaming / native datagrams"
+		}
+		if t == "dtls" && mode != "udp" {
+			d = "UDP services only"
+		}
+		opt(i+2, "◇", transLabel(t), d)
+	}
+	for {
+		v, e := prompt("Select transport", "1")
+		if e != nil {
+			return "", e
+		}
+		n, er := strconv.Atoi(v)
+		if er == nil && n >= 1 && n <= len(choices) {
+			if choices[n-1] == "dtls" && mode != "udp" {
+				text("  Choose UDP service mode for DTLS.", "red")
+				continue
+			}
+			return choices[n-1], nil
+		}
+	}
+}
+func setupServer() error {
+	title("CREATE SERVER", "Step 1/4 · Connection mode")
+	dir, e := choose("Mode", "reverse", "reverse", "direct")
+	if e != nil {
+		return e
+	}
+	title("CREATE SERVER", "Step 2/4 · Service protocol")
+	text("  Mode: "+strings.ToUpper(dir), "dim")
+	mode, e := choose("Select service protocol", "tcp", "tcp", "udp")
+	if e != nil {
+		return e
+	}
+	title("CREATE SERVER", "Step 3/4 · Transport")
+	text("  "+strings.ToUpper(dir)+" / "+strings.ToUpper(mode), "dim")
+	t, e := transportSelect(mode)
+	if e != nil {
+		return e
+	}
+	title("CREATE SERVER", "Step 4/4 · Ports and review")
+	text("  "+strings.ToUpper(dir)+" / "+strings.ToUpper(mode)+" · "+transLabel(t), "blue")
+	host := autoHost()
+	if host == "" {
+		text("  Public IP could not be inferred (NAT or multiple addresses).", "gold")
+		host, e = prompt("Public IP or domain of this server", "")
+		if e != nil {
+			return e
+		}
+	} else {
+		text("  Detected public interface: "+host, "green")
+	}
+	control, e := portAsk("Tunnel control port", 8443)
+	if e != nil {
+		return e
+	}
+	service, e := portAsk("Inbound / published port", 443)
+	if e != nil {
+		return e
+	}
+	target, e := portAsk("Backend inbound port (foreign)", service)
+	if e != nil {
+		return e
+	}
+	profile := "balanced"
+	if mode == "udp" {
+		profile = "gaming"
+	}
+	name := "mekrov"
+	if len(names()) > 0 {
+		name, e = prompt("Tunnel name", name)
+		if e != nil {
+			return e
+		}
+	}
+	c, e := newServer(name, host, dir, mode, profile, t, control, service, target)
+	if e != nil {
+		return e
+	}
+	heading("REVIEW")
+	fmt.Printf("  Mode %s · %s  |  Profile %s\n", dir, mode, profile)
+	for _, ep := range c.Endpoints {
+		fmt.Printf("  %s   %s\n", transLabel(ep.Transport), ep.Address)
+	}
+	fmt.Printf("  Published %d → Target %d\n", service, target)
+	if c.NoisePublic != "" {
+		text("  Mekrov TCP: Noise NKpsk0 · encrypted records", "green")
+	}
+	text("  Secret keys and peer identity generated automatically.", "green")
+	text("  Open only listed ports in the host/provider firewall.", "dim")
+	if !confirm("Create tunnel") {
+		return errors.New("cancelled")
+	}
+	if e = install(c); e != nil {
+		return e
+	}
+	showLink(c)
+	text("  Waiting is normal until peer authenticates.", "dim")
+	pause()
+	return nil
+}
+func readSecret(label string) (string, error) {
+	fmt.Print(color("  › ", "blue", true) + label + " (hidden): ")
+	if term.IsTerminal(int(os.Stdin.Fd())) {
+		b, e := term.ReadPassword(int(os.Stdin.Fd()))
+		fmt.Println()
+		return string(b), e
+	}
+	s, e := reader.ReadString('\n')
+	if e != nil && s == "" {
+		return "", e
+	}
+	return s, nil
+}
+func setupClient() error {
+	title("CREATE CLIENT", "Paste the server pairing link")
+	fmt.Print(color("  › ", "blue", true) + "Pairing link (hidden): ")
+	var v string
+	// Use ReadPassword only on a TTY, preserving the existing buffered reader
+	// for noninteractive tests.
+	if term.IsTerminal(int(os.Stdin.Fd())) {
+		b, e := term.ReadPassword(int(os.Stdin.Fd()))
+		fmt.Println()
+		if e != nil {
+			return e
+		}
+		v = string(b)
+	} else {
+		s, e := reader.ReadString('\n')
+		if e != nil && s == "" {
+			return e
+		}
+		v = s
+	}
+	c, e := parsePair(v)
+	if e != nil {
+		return e
+	}
+	fmt.Printf("  Server %s  ·  %s / %s\n", c.Host, c.Direction, c.Mode)
+	fmt.Printf("  Published %d → Target %d\n", c.ServicePort, c.TargetPort)
+	for _, ep := range c.Endpoints {
+		fmt.Printf("  %s  %s\n", transLabel(ep.Transport), ep.Address)
+	}
+	text("  Secret and certificate imported. No repeat entry.", "green")
+	if !confirm("Create paired client") {
+		return errors.New("cancelled")
+	}
+	if e = install(c); e != nil {
+		return e
+	}
+	for i := 0; i < 8; i++ {
+		s, e := status(c.Name)
+		if e == nil && s.Active != "" {
+			showStatus(s)
+			pause()
+			return nil
+		}
+		time.Sleep(time.Second)
+	}
+	if s, e := status(c.Name); e == nil {
+		showStatus(s)
+	} else {
+		text("  Service status not yet available; use Doctor.", "gold")
+	}
+	pause()
+	return nil
+}
+func manage() error {
+	n, e := selectTunnel()
+	if e != nil {
+		return e
+	}
+	for {
+		title("MANAGE", n)
+		if s, e := status(n); e == nil {
+			fmt.Printf("  %s · %d sessions\n", s.Active, s.Connections)
+		} else {
+			text("  Not running / status unavailable", "gold")
+		}
+		opt(1, "▶", "Start", "")
+		opt(2, "■", "Stop", "")
+		opt(3, "↻", "Restart", "")
+		opt(4, "◇", "Show Pairing Link", "")
+		opt(5, "▥", "Recent Logs", "")
+		opt(6, "⊕", "Doctor", "")
+		opt(7, "×", "Delete Selected", "")
+		opt(8, "◇", "Edit Port / Profile", "")
+		opt(0, "×", "Back", "")
+		v, e := choose("Select", "0", "0", "1", "2", "3", "4", "5", "6", "7", "8")
+		if e != nil {
+			return e
+		}
+		switch v {
+		case "0":
+			return nil
+		case "1":
+			e = sys("start", unit(n))
+		case "2", "3":
+			if confirm("Existing sessions may disconnect. Continue") {
+				e = sys(map[string]string{"2": "stop", "3": "restart"}[v], unit(n))
+			}
+		case "4":
+			c, er := loadConfig(confPath(n))
+			if er != nil {
+				return er
+			}
+			if c.Role == "server" {
+				showLink(c)
+			} else {
+				text("  Pairing link is exported by the server.", "gold")
+			}
+			pause()
+		case "5":
+			o, er := runCmd("journalctl", "-u", unit(n), "-n", "60", "--no-pager")
+			fmt.Print(safeLog(o))
+			e = er
+			pause()
+		case "6":
+			doctor(n)
+			pause()
+		case "7":
+			if confirm("Delete this tunnel only (backup retained)") {
+				if _, er := backupConfig(n); er != nil {
+					return er
+				}
+				sys("disable", "--now", unit(n))
+				os.Remove(filepath.Join(unitRoot, unit(n)))
+				sys("daemon-reload")
+				os.Remove(confPath(n))
+				return nil
+			}
+		case "8":
+			c, er := loadConfig(confPath(n))
+			if er != nil {
+				return er
+			}
+			if c.Role == "client" {
+				p, er := portAsk("Local target port", c.TargetPort)
+				if er != nil {
+					return er
+				}
+				c.TargetPort = p
+			} else {
+				text("  Server port changes require pairing again. Create a replacement server.", "gold")
+			}
+			profile, er := choose("Profile", c.Profile, "balanced", "gaming", "stability")
+			if er != nil {
+				return er
+			}
+			c.Profile = profile
+			c.PrivacyPadding = profile != "gaming"
+			e = install(c)
+		}
+		if e != nil {
+			text(e.Error(), "red")
+			pause()
+		}
+	}
+}
+func safeLog(s string) string {
+	return strings.Map(func(r rune) rune {
+		if r == '\n' || r == '\t' || r >= 32 && r != 127 && !(r >= 128 && r <= 159) {
+			return r
+		}
+		return '?'
+	}, s)
+}
+func processEvidence(n string) {
+	out, e := runCmd("systemctl", "show", unit(n), "--property=MainPID,ActiveState,Result,LimitNOFILE,MemoryCurrent")
+	if e != nil {
+		return
+	}
+	heading("LOCAL RESOURCES")
+	for _, line := range strings.Split(out, "\n") {
+		if strings.TrimSpace(line) != "" {
+			text("  "+line, "dim")
+		}
+	}
+	var pid string
+	for _, line := range strings.Split(out, "\n") {
+		if strings.HasPrefix(line, "MainPID=") {
+			pid = strings.TrimPrefix(line, "MainPID=")
+		}
+	}
+	if pid != "" && pid != "0" {
+		fds, e := os.ReadDir(filepath.Join("/proc", pid, "fd"))
+		if e == nil {
+			fmt.Printf("  Open file descriptors: %d\n", len(fds))
+		}
+	}
+}
+func doctor(n string, interactive ...bool) {
+	title("DOCTOR", n)
+	c, err := loadConfig(confPath(n))
+	if err != nil {
+		text("  ! "+err.Error(), "red")
+		return
+	}
+	text("  ✓ Configuration valid", "green")
+	processEvidence(n)
+	s, err := status(n)
+	if err != nil {
+		text("  ! Service not responding: "+err.Error(), "red")
+	} else {
+		showStatus(s, true)
+	}
+	if c.Role == "client" {
+		for _, ep := range c.Endpoints {
+			if isUDPTransport(ep.Transport) {
+				text("  "+transLabel(ep.Transport)+": see authenticated route probe", "dim")
+				continue
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			st := time.Now()
+			conn, er := (&net.Dialer{}).DialContext(ctx, "tcp", ep.Address)
+			cancel()
+			if er != nil {
+				text("  ! TCP path "+ep.Address+": "+er.Error(), "red")
+			} else {
+				conn.Close()
+				fmt.Printf("  ✓ TCP reachability %s · %.1f ms\n", ep.Address, float64(time.Since(st))/float64(time.Millisecond))
+			}
+		}
+	}
+	if (c.Role == "client" && c.Direction == "reverse" || c.Role == "server" && c.Direction == "direct") && c.Mode == "tcp" {
+		a := addrFor(c.TargetHost, c.TargetPort)
+		p, er := net.DialTimeout("tcp", a, 2*time.Second)
+		if er != nil {
+			text("  ! Local target "+a+" unavailable", "red")
+		} else {
+			p.Close()
+			text("  ✓ Local target "+a+" reachable", "green")
+		}
+	}
+	fmt.Print(safeLog(func() string { o, _ := runCmd("journalctl", "-u", unit(n), "-n", "12", "--no-pager"); return o }()))
+	text("  No global firewall or kernel settings changed.", "dim")
+	if len(interactive) == 0 && s.Active == "" && confirm("Restart only this managed service") {
+		sys("restart", unit(n))
+	}
+}
+func showLogo() {
+	glyph := map[rune][]string{'M': {"█   █", "██ ██", "█ █ █", "█   █", "█   █"}, 'E': {"█████", "█    ", "████ ", "█    ", "█████"}, 'K': {"█  █ ", "█ █  ", "██   ", "█ █  ", "█  █ "}, 'R': {"████ ", "█   █", "████ ", "█  █ ", "█   █"}, 'O': {" ███ ", "█   █", "█   █", "█   █", " ███ "}, 'V': {"█   █", "█   █", "█   █", " █ █ ", "  █  "}}
+	for i := 0; i < 5; i++ {
+		var a []string
+		for _, r := range "MEKROV" {
+			a = append(a, glyph[r][i])
+		}
+		fmt.Println("  " + color(strings.Join(a, " "), "ice", true))
+	}
+	text("  T U N N E L   E N G I N E", "blue")
+	text("  ●━━━━━━━◇━━━━━━━━◇━━━━━━━●  v"+version, "blue")
+	rule()
+}
+func menu() {
+	for {
+		redraw()
+		showLogo()
+		ns := names()
+		fmt.Printf("  %d tunnels · Independent engine\n", len(ns))
+		heading("CONNECT")
+		opt(1, "↗", "Create Server", "Listen / Direct & Reverse")
+		opt(2, "↙", "Create Client", "One-link pairing")
+		opt(3, "◇", "Manage Tunnels", "Status, logs, restart & edit")
+		heading("ENGINE")
+		opt(4, "◎", "Smart Tunneling", "Route quality & failover")
+		opt(5, "✦", "Gaming Mode", "Latency-first profiles")
+		opt(6, "▥", "Benchmark", "Upload, download & latency")
+		opt(7, "▦", "TUN Network", "Private IP + TCP/UDP forwarding")
+		opt(8, "⇄", "FRP Port Forwarding", "Independent adapter")
+		opt(9, "⊕", "Doctor & Settings", "Health, resources & security")
+		opt(0, "×", "Exit", "")
+		rule()
+		for _, n := range ns {
+			if s, e := status(n); e == nil {
+				fmt.Printf("  %s  %s  %s\n", color("●", "green", true), n, s.Active)
+			} else {
+				fmt.Printf("  %s  %s stopped\n", color("○", "dim", false), n)
+			}
+		}
+		v, e := choose("Select [0–9]", "0", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9")
+		if e != nil || v == "0" {
+			return
+		}
+		switch v {
+		case "1":
+			e = setupServer()
+		case "2":
+			e = setupClient()
+		case "3":
+			e = manage()
+		case "4":
+			var n string
+			n, e = selectTunnel()
+			if e == nil {
+				e = smartMenu(n)
+			}
+		case "5":
+			var n string
+			n, e = selectTunnel()
+			if e == nil {
+				c, er := loadConfig(confPath(n))
+				if er != nil {
+					e = er
+				} else {
+					if s, er := status(n); er == nil {
+						showGaming(s)
+					} else {
+						title("GAMING PROFILE", n)
+					}
+					text("  Gaming prioritizes native UDP datagrams; choose UDP/QUIC at creation.", "dim")
+					if confirm("Apply latency-first profile") {
+						c.Profile = "gaming"
+						c.PrivacyPadding = false
+						e = install(c)
+					}
+				}
+			}
+		case "6":
+			var n string
+			n, e = selectTunnel()
+			if e == nil {
+				var b BenchResult
+				e = api(n, "benchmark", &b)
+				if e == nil {
+					title("BENCHMARK", n)
+					if b.Error != "" {
+						text(b.Error, "gold")
+					} else {
+						heading("THROUGHPUT · MEASURED")
+						fmt.Println(color(fmt.Sprintf("  ↓ %.1f Mbps", b.DownloadMbps), "ice", true))
+						max := math.Max(1, math.Max(b.UploadMbps, b.DownloadMbps))
+						dn := int(30 * b.DownloadMbps / max)
+						up := int(30 * b.UploadMbps / max)
+						fmt.Println("  " + color(strings.Repeat("━", dn), "blue", true) + color(strings.Repeat("━", 30-dn), "rule", false))
+						fmt.Println(color(fmt.Sprintf("  ↑ %.1f Mbps", b.UploadMbps), "gold", true))
+						fmt.Println("  " + color(strings.Repeat("━", up), "gold", true) + color(strings.Repeat("━", 30-up), "rule", false))
+						fmt.Printf("  RTT %.1f ms · %s\n", b.RTT, transLabel(b.Transport))
+					}
+					pause()
+				}
+			}
+		case "7":
+			e = privateMenu()
+		case "8":
+			e = frpMenu()
+		case "9":
+			var n string
+			n, e = selectTunnel()
+			if e == nil {
+				doctor(n)
+				pause()
+			}
+		}
+		if e != nil {
+			text("  "+e.Error(), "red")
+			pause()
+		}
+	}
+}
+func privateMenu() error {
+	title("PRIVATE NETWORK", "TUN + port forwarding · one-link pairing")
+	opt(1, "↗", "Create TUN Server", "Private IPv4/IPv6 with port forwarding")
+	opt(2, "↙", "Create TUN Client", "Paste server pairing link")
+	opt(0, "×", "Back", "")
+	v, e := choose("Select", "0", "0", "1", "2")
+	if e != nil || v == "0" {
+		return e
+	}
+	if _, e = os.Stat("/dev/net/tun"); e != nil {
+		return errors.New("Linux /dev/net/tun is unavailable; no changes made")
+	}
+	if v == "2" {
+		return setupClient()
+	}
+	title("CREATE TUN SERVER", "Step 1/3 · Connection")
+	dir, e := choose("Mode", "reverse", "reverse", "direct")
+	if e != nil {
+		return e
+	}
+	protocol, e := choose("Forward protocol", "tcp", "tcp", "udp")
+	if e != nil {
+		return e
+	}
+	title("CREATE TUN SERVER", "Step 2/3 · Transport")
+	t, e := transportSelect("tun")
+	if e != nil {
+		return e
+	}
+	title("CREATE TUN SERVER", "Step 3/3 · Ports")
+	host := autoHost()
+	if host == "" {
+		host, e = prompt("Public IP or domain", "")
+		if e != nil {
+			return e
+		}
+	} else {
+		text("  Detected IP: "+host, "green")
+	}
+	control, e := portAsk("Control port", 8443)
+	if e != nil {
+		return e
+	}
+	pub, e := portAsk("Published / forwarding port", 443)
+	if e != nil {
+		return e
+	}
+	target, e := portAsk("Backend inbound port", pub)
+	if e != nil {
+		return e
+	}
+	n, e := prompt("Tunnel name", "private-net")
+	if e != nil {
+		return e
+	}
+	c, e := newServer(n, host, dir, "tun", "stability", t, control, 1, 1)
+	if e != nil {
+		return e
+	}
+	prepareTunForward(&c, protocol, pub, target)
+	if e = c.Validate(); e != nil {
+		return e
+	}
+	heading("REVIEW")
+	text("  Peer IPv4 "+c.Overlay4+" ⇄ "+c.Peer4, "blue")
+	text("  Peer IPv6 "+c.Overlay6+" ⇄ "+c.Peer6, "blue")
+	fmt.Printf("  Forward %d/%s → backend %d\n", pub, protocol, target)
+	text("  No global forwarding or default route changes.", "dim")
+	if !confirm("Install TUN tunnel") {
+		return nil
+	}
+	if e = install(c); e != nil {
+		return e
+	}
+	showLink(c)
+	pause()
+	return nil
+}
+func frpMenu() error { return frpAdapterMenu() }
+func main() {
+	if len(os.Args) > 1 {
+		switch os.Args[1] {
+		case "--version", "version":
+			fmt.Println("Mekrov " + version)
+			return
+		case "daemon":
+			f := flag.NewFlagSet("daemon", flag.ExitOnError)
+			p := f.String("config", "", "")
+			sp := f.String("socket", "", "")
+			f.Parse(os.Args[2:])
+			if *p == "" {
+				log.Fatal("config required")
+			}
+			c, e := loadConfig(*p)
+			if e != nil {
+				log.Fatal(e)
+			}
+			en, e := NewEngine(c)
+			if e != nil {
+				log.Fatal(e)
+			}
+			if e = en.Start(); e != nil {
+				log.Fatal(e)
+			}
+			if *sp != "" {
+				if e = en.LocalAPI(*sp); e != nil {
+					en.Close()
+					log.Fatal(e)
+				}
+			}
+			log.Printf("Mekrov %s %s/%s started", version, c.Role, c.Direction)
+			ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
+			defer cancel()
+			<-ctx.Done()
+			en.Close()
+			en.Wait()
+			return
+		case "test-server":
+			if e := runRealTestServer(); e != nil {
+				log.Fatal(e)
+			}
+			return
+		case "test-client":
+			if e := runRealTestClient(); e != nil {
+				log.Fatal(e)
+			}
+			return
+		case "pair":
+			if len(os.Args) != 3 || !safeName.MatchString(os.Args[2]) {
+				log.Fatal("usage: mekrov pair NAME")
+			}
+			c, e := loadConfig(confPath(os.Args[2]))
+			if e != nil {
+				log.Fatal(e)
+			}
+			showLink(c)
+			return
+		case "--diagnose", "doctor":
+			if b, e := os.ReadFile(lastInstallError); e == nil {
+				fmt.Println(safeLog(string(b)))
+			}
+			for _, n := range names() {
+				doctor(n, false)
+			}
+			return
+		}
+		log.Fatal("Usage: mekrov [--version | daemon --config FILE | pair NAME | --diagnose]")
+	}
+	// Terminal is native; no alternate buffer or forced background.
+	if !term.IsTerminal(int(os.Stdin.Fd())) {
+		fmt.Println("Run mekrov in an interactive terminal.")
+		return
+	}
+
+	menu()
+}
