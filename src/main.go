@@ -1332,6 +1332,14 @@ func main() {
 				log.Fatal(e)
 			}
 			return
+		case "--auto-tcp-budget":
+			if len(os.Args) != 2 {
+				log.Fatal("unexpected arguments")
+			}
+			if e := autoTCPBudgetProfile(); e != nil {
+				log.Fatal(e)
+			}
+			return
 		case "analytics-collect":
 			if e := collectAnalytics(); e != nil {
 				log.Fatal(e)

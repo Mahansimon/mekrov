@@ -13,13 +13,13 @@
 Linux x86_64 · systemd · run on both servers:
 
 ```bash
-curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https://github.com/Mahansimon/mekrov/releases/download/v0.2.3/Mekrov-0.2.3.sh -o mekrov.sh && echo '9c8ff75285e143bd1be5e5763beb819042f902fcdc7ffac4fd998d0366a3b9f2  mekrov.sh' | sha256sum -c - && sudo bash mekrov.sh
+curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https://github.com/Mahansimon/mekrov/releases/download/v0.2.4/Mekrov-0.2.4.sh -o mekrov.sh && echo '42adc0011a7a0e85dbc14b0846a8e69f6b621f0efc07f527aa34e5f80fea93fd  mekrov.sh' | sha256sum -c - && sudo bash mekrov.sh
 ```
 
-**Offline:** download [Mekrov-0.2.3.sh](https://github.com/Mahansimon/mekrov/releases/download/v0.2.3/Mekrov-0.2.3.sh), upload the single file and run:
+**Offline:** download [Mekrov-0.2.4.sh](https://github.com/Mahansimon/mekrov/releases/download/v0.2.4/Mekrov-0.2.4.sh), upload the single file and run:
 
 ```bash
-sudo bash Mekrov-0.2.3.sh
+sudo bash Mekrov-0.2.4.sh
 ```
 
 To open Mekrov again: `sudo mekrov`.
@@ -45,6 +45,8 @@ Keep pairing links private. Open only required ports.
 - Built-in stable-release update, verified offline installer and local binary rollback.
 
 ## Update
+
+On existing native reverse clients with AUTO capacity, v0.2.4 may apply a RAM-bounded **host-wide runtime TCP memory profile** during installation. It saves the previous thresholds and never writes persistent OS settings. Review or restore via Update → Kernel TCP memory profile (4). Publishing-side hosts, fresh installations and fixed capacity are not automatically tuned.
 
 Open `sudo mekrov` → **Update**. The updater checks the latest stable GitHub release and verifies the download. An offline update uses the same installer file. Installation does not restart active tunnels. A selected service must be restarted to load the new binary; restarting an individual tunnel briefly interrupts that tunnel. No new pairing is required for unchanged settings.
 

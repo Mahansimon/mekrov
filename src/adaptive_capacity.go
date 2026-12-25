@@ -78,6 +78,7 @@ type adaptiveGate struct {
 	hotSamples         int
 	tcpGuard           bool
 	tcpPressureLatched bool
+	tcpCeiling         int
 }
 
 func newAdaptiveGate(c Config) *adaptiveGate {
@@ -181,6 +182,7 @@ func (g *adaptiveGate) Update(r resourceReading) {
 		}
 		if t.Used <= t.Low {
 			g.tcpPressureLatched = false
+			g.tcpCeiling = 0
 		}
 		if g.tcpPressureLatched {
 			g.canGrow = false
@@ -189,7 +191,12 @@ func (g *adaptiveGate) Update(r resourceReading) {
 			// completed flows, avoiding a blanket outage for new requests.
 			// Close to the kernel hard ceiling, pause even replacements.
 			g.paused = t.Used >= t.Max*90/100
-			ceiling := g.used
+			if g.tcpCeiling == 0 {
+				// Capture a stable admission ceiling once; never ratchet
+				// it down merely because short connections complete.
+				g.tcpCeiling = max(g.used, min(g.limit, g.base))
+			}
+			ceiling := max(g.used, g.tcpCeiling)
 			if !g.paused {
 				ceiling = max(ceiling, min(g.base, 32))
 			}
@@ -210,9 +217,14 @@ func (g *adaptiveGate) Update(r resourceReading) {
 			if target > t.Used {
 				room = (target - t.Used) * uint64(os.Getpagesize()) / (128 * 1024)
 			}
-			g.budget = min(g.budget, g.used+int(min(room, uint64(adaptiveHardMax))))
+			if g.tcpCeiling == 0 {
+				g.tcpCeiling = max(g.used, min(g.limit, g.base))
+			}
+			g.budget = min(g.budget, max(g.tcpCeiling, g.used+int(min(room, uint64(adaptiveHardMax)))))
 			g.limit = min(g.limit, g.budget)
 			g.tcpGuard = true
+		} else if !g.tcpPressureLatched {
+			g.tcpCeiling = 0
 		}
 	}
 	if r.CPUKnown && (r.ProcessCPU >= 90 || r.HostCPU >= 95) {

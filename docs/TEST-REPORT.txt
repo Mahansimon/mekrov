@@ -1,41 +1,36 @@
-Mekrov 0.2.3 — kernel TCP budget protection
-=========================================
-- Operator logs showed all four carriers ESTAB, but the sender spent
-  80–82% of its busy time receive-window limited. Peer-advertised window
-  was only 6,144 bytes; receiver threshold was 5,792 bytes and later
-  recovered. The receiver reported 41,860 TCP memory pages against
-  limits of 34,338 / 45,785 / 68,676 pages, and 78 cumulative kernel
-  memory-pressure events. Free system RAM alone was not a sufficient
-  indicator. Other processes also use this global kernel budget.
-- The AUTO gate now reads the actual kernel TCP memory budget, protects
-  remaining headroom, freezes growth at pressure while allowing reuse of
-  completed slots, and pauses even replacements near the hard ceiling.
-  Existing data connections are never evicted by the policy. There are
-  no sysctl writes and no OS-wide configuration changes.
-- Native local loopback backend sockets request bounded 32 KiB buffers
-  (Linux returned 65,536 bytes each for SO_RCVBUF/SO_SNDBUF); the actual
-  test transferred and verified 1 MiB. Remote sockets and physical
-  carrier buffer configuration are unchanged.
-- Pending setup bounded to 256 in a test of 500 concurrent arrivals,
-  with bounded waiting under pressure and automatic admission recovery.
-- Direct tests injected the supplied operator thresholds into AUTO.
-  With the injected pressure, 80 actual established local TCP flows
-  remained functional, growth was held, and new admission recovered.
-  The test environment does not expose a tcp_mem sysctl; this is a
-  pressure-policy fixture, not a real kernel pressure reproduction.
-- Local WAN-like 1,700 connections / 90 active download streams,
-  shared 35/8 Mbps and 150 ms base RTT, intermittent ordered stall on
-  one carrier: 101,449,728 verified bytes; all 1,700 slots retained,
-  no application failure or full group reconnect. p50 711.5 ms,
-  p95 2,047.8 ms. This is broadly comparable to 0.2.2, not a claim of
-  guaranteed higher WAN speed.
-- Actual local forwarding: 2,020 simultaneous flows for 60 seconds,
-  983,478,272 verified bytes each direction, no group reconnect. Two
-  scheduler CPUs and a soft 1,400 MiB Go memory limit; quota grew from
-  512 to 2,699. Shutdown completed.
-- Full regression suite passed under the Go race detector, with the
-  focused pressure tests rerun under race after the final adjustment.
-  go vet passed. The bundle preserves native encryption, config and
-  pairing compatibility. Neither production VPS was modified or tested.
-- Kernel pressure from other software, physical packet loss or ISP
-  congestion cannot be eliminated entirely by a user-space tunnel.
+Mekrov 0.2.4 — stable pressure ceiling and managed backend profile
+=================================================================
+- Production evidence supplied by the operator: the receiver again
+  advertised 6,144-byte TCP windows while all four carriers were ESTAB.
+  The 0.2.3 kernel-budget guard repeatedly reduced the admission limit
+  from 839 to 403 as short flows completed, with 1,500+ rejections.
+- Fixed the ratchet: replay of 436 completed short flows preserves the
+  captured admission ceiling instead of lowering it on each sample.
+  The old hard-memory-ceiling protection remains. The test verifies
+  recovery when the measured budget is increased.
+- An optional reversible host profile was developed and the operator
+  explicitly requested automatic application during update. Only an
+  existing configured AUTO native reverse client is eligible; fresh
+  installations, publishing-side hosts, and fixed capacity are skipped.
+  The root installer checks live RAM and kernel thresholds; if safe it
+  applies a bounded runtime change, preserving original thresholds in a
+  root-only file. It does not write persistent sysctl configuration and
+  does not restart services. Restoration is in Software Update option 4.
+  A subsequent outside change is never overwritten without review.
+- Simulated exact reported kernel budget 34,338/45,785/68,676 pages,
+  3 GiB total and 1,700 MiB free: proposed 65,536/98,304/147,456 pages
+  (256/384/576 MiB for 4KiB pages). Actual values depend on host RAM.
+  Tests verify low-RAM rejection, eligibility, idempotent application,
+  original-value restoration and not overwriting a third-party change.
+  These were tests against temporary files, not a live kernel sysctl.
+- Real local forwarding test holds 80 connections, allows replacement and
+  use of slots up to the captured ceiling under injected pressure,
+  refuses further growth, and admits new flows after budget recovery.
+- Previous 0.2.3 tests verified 2,020 simultaneous local connections and
+  the 1,700-flow WAN-like fixture. The 0.2.4 revision targets the
+  reproduced admission ratchet and host TCP memory limit, not a claim
+  of new measured WAN bandwidth.
+- Existing encryption, pairing and configurations are unchanged. Actual
+  production TCP window, free RAM, rejections and throughput after
+  installation still require observation on the user's own servers.
+- Full Go regression suite passed with the race detector; go vet passed.

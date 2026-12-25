@@ -952,8 +952,9 @@ func updateMenu() error {
 		opt(1, "↓", "Check & install stable update", "SHA-256 verified; no tunnel restart")
 		opt(2, "↻", "Activate selected service", "Restart just one previously running tunnel")
 		opt(3, "↶", "Restore previous bundle", "Only if no active service uses the new generation")
+		opt(4, "◇", "Kernel TCP memory profile", "Optional host-wide runtime tuning · reversible")
 		opt(0, "×", "Back", "")
-		v, err := choose("Select", "0", "0", "1", "2", "3")
+		v, err := choose("Select", "0", "0", "1", "2", "3", "4")
 		if err != nil || v == "0" {
 			return err
 		}
@@ -962,6 +963,8 @@ func updateMenu() error {
 			err = getAndInstallStable()
 		case "2":
 			err = activateUpdateService()
+		case "4":
+			err = tcpBudgetProfileMenu()
 		case "3":
 			if err = safeToRollbackBundles(); err != nil {
 				return err

@@ -13,26 +13,26 @@
 </div>
 
 ```bash
-curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https://github.com/Mahansimon/mekrov/releases/download/v0.2.3/Mekrov-0.2.3.sh -o mekrov.sh && echo '9c8ff75285e143bd1be5e5763beb819042f902fcdc7ffac4fd998d0366a3b9f2  mekrov.sh' | sha256sum -c - && sudo bash mekrov.sh
+curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https://github.com/Mahansimon/mekrov/releases/download/v0.2.4/Mekrov-0.2.4.sh -o mekrov.sh && echo '42adc0011a7a0e85dbc14b0846a8e69f6b621f0efc07f527aa34e5f80fea93fd  mekrov.sh' | sha256sum -c - && sudo bash mekrov.sh
 ```
 
 <div dir="rtl">
 
 ## نصب آفلاین
 
-[فایل نصب تک‌فایلی](https://github.com/Mahansimon/mekrov/releases/download/v0.2.3/Mekrov-0.2.3.sh) را دانلود و به سرور منتقل کنید. به اینترنت نیازی نیست:
+[فایل نصب تک‌فایلی](https://github.com/Mahansimon/mekrov/releases/download/v0.2.4/Mekrov-0.2.4.sh) را دانلود و به سرور منتقل کنید. به اینترنت نیازی نیست:
 
 </div>
 
 ```bash
-sudo bash Mekrov-0.2.3.sh
+sudo bash Mekrov-0.2.4.sh
 ```
 
 <div dir="rtl">
 
 ورود دوباره به منو: `sudo mekrov`
 
-در تونل TCP اختصاصی، وقتی هر دو طرف سازگار باشند، اتصال‌ها بین حداکثر چهار کانال مستقل تقسیم می‌شوند. کنترل تطبیقی سرعت فقط هنگام ازدحام فعال می‌شود؛ اتصال‌های کانال قطع‌شده قابل انتقال نیستند. محافظ حافظه TCP و صف اتصال‌های در انتظار بدون تغییر sysctl سراسری سرور عمل می‌کنند.
+در تونل TCP اختصاصی، وقتی هر دو طرف سازگار باشند، اتصال‌ها بین حداکثر چهار کانال مستقل تقسیم می‌شوند. کنترل تطبیقی سرعت فقط هنگام ازدحام فعال می‌شود؛ اتصال‌های کانال قطع‌شده قابل انتقال نیستند. محافظ داخلی حافظه TCP و صف اتصال‌های در انتظار تنظیمات سراسری را تغییر نمی‌دهند. هنگام آپدیت نسخه ۰٫۲٫۴ روی کلاینت ریورس موجود با ظرفیت AUTO، نصب‌کننده در صورت کافی بودن RAM به‌طور خودکار پروفایل موقت و سراسری حافظه TCP را اعمال می‌کند و مقدار قبلی را نگه می‌دارد. بازگردانی در گزینه ۴ منوی Update ممکن است.
 
 ## راه‌اندازی
 

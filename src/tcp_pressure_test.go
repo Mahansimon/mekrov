@@ -174,6 +174,18 @@ func TestTCPPressureKeepsLiveForwarding(t *testing.T) {
 			t.Fatalf("established forwarding failed during pressure: %v", err)
 		}
 	}
+	ceiling := a.gate.Snapshot().Limit
+	if ceiling < 80 {
+		t.Fatal("existing slots were cut")
+	}
+	// Moderate pressure permits use of remaining slots up to the captured
+	// ceiling. Fill it, then verify additional growth is rejected.
+	extra := openCapacity(t, p, ceiling-80)
+	for i, c := range extra {
+		if err := capacityEcho(c, 700+i); err != nil {
+			t.Fatal(err)
+		}
+	}
 	blocked, err := net.DialTimeout("tcp", addrFor("127.0.0.1", p), time.Second)
 	if err != nil {
 		t.Fatal(err)
@@ -201,4 +213,46 @@ func TestTCPPressureKeepsLiveForwarding(t *testing.T) {
 		t.Fatal("whole group reset under pressure")
 	}
 	t.Log("80 established connections retained; new admission resumed after kernel budget recovered")
+}
+
+func TestTCPGuardDoesNotRatchetWithChurn(t *testing.T) {
+	g := newAdaptiveGate(Config{Mode: "tcp", CapacityMode: "auto", MaxStreams: 1024})
+	g.used = 839
+	g.limit = 1024
+	r := resourceReading{Known: true, CPUKnown: true, MemoryAvailable: 1700 * mib, MemoryTotal: 3 * 1024 * mib, FDLimit: 65536, FDUsed: 849, ProcessCPU: 8, TCP: parseTCPMemory(sampleSockstat, sampleTCPMem, sampleNetstat)}
+	g.Update(r)
+	ceiling := g.Snapshot().Limit
+	if ceiling < 839 {
+		t.Fatal("initial pressure guard evicted capacity")
+	}
+	r.TCP.Used = 46000
+	r.TCP.NewPressure = true
+	g.Update(r)
+	r.TCP.NewPressure = false
+	for i := 0; i < 436; i++ {
+		g.Release()
+		g.Update(r)
+	}
+	v := g.Snapshot()
+	if v.Used != 403 || v.Limit < ceiling {
+		t.Fatalf("ceiling ratcheted: initial=%d current=%+v", ceiling, v)
+	}
+	if !g.Acquire() {
+		t.Fatal("completed slots not reusable")
+	}
+	// Actual hard ceiling still prevents new connections.
+	r.TCP.Used = 66000
+	g.Update(r)
+	if g.Acquire() {
+		t.Fatal("hard limit ignored")
+	}
+	// A new, larger host budget can recover without a restart.
+	r.TCP.Low = 65536
+	r.TCP.Pressure = 98304
+	r.TCP.Max = 147456
+	r.TCP.Used = 46000
+	g.Update(r)
+	if g.Snapshot().TCPGuard || !g.Acquire() {
+		t.Fatal("did not recover after budget relief")
+	}
 }

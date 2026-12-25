@@ -133,3 +133,29 @@ and physical carrier socket buffer settings are not overwritten. If the
 kernel does not expose the memory budget or TCP_INFO field, the metrics
 are unavailable rather than fabricated. This controller never writes
 host-wide TCP sysctls and cannot control unrelated processes' memory usage.
+
+## 0.2.4 reversible backend TCP memory profile
+
+An update on an existing managed reverse native TCP client using AUTO
+capacity may raise the host-wide TCP memory thresholds at runtime only,
+after checking the actual thresholds and available RAM. The proposal is
+bounded to a pressure threshold of at most 384 MiB and, for newly raised
+values, a hard limit of at most 576 MiB, also bounded by host RAM. Existing
+larger administrator values are never lowered. The original values are
+saved before the write; verification and idempotence are mandatory.
+Fresh installs, publishing-side hosts, and fixed-capacity configurations
+are not tuned. The action does not write sysctl.d, reserve RAM, restart a
+service, or change authentication, routing or pairing. A reboot restores
+the host's persistent OS policy. The Software Update menu (option 4)
+provides the current runtime profile and safe restore; it will refuse to
+overwrite subsequent outside changes.
+
+Tests:
+```bash
+cd src
+go test -run 'TestTCPBudgetProfile|TestAutoProfileOnly|TestTCPGuardDoesNotRatchetWithChurn|TestTCPPressureKeepsLiveForwarding' -v
+```
+
+Profile writes and rollback are tested on temporary simulated sysctl files;
+no host-wide sysctl was changed in the local test environment. The actual
+VPS outcome must be verified via its kernel metrics and user traffic.
