@@ -26,7 +26,7 @@ import (
 	"time"
 )
 
-const version = "0.2.0-rc3"
+const version = "0.2.0-rc4"
 const maxStreams = 2048
 const defaultMaxStreams = 1024
 
@@ -54,6 +54,7 @@ type Config struct {
 	CertPEM           string     `json:"certPEM"`
 	KeyPEM            string     `json:"keyPEM,omitempty"`
 	MaxStreams        int        `json:"maxStreams"`
+	CapacityMode      string     `json:"capacityMode,omitempty"`
 	ConnectTimeoutSec int        `json:"connectTimeoutSec,omitempty"`
 	HealthIntervalSec int        `json:"healthIntervalSec,omitempty"`
 	HealthTimeoutSec  int        `json:"healthTimeoutSec,omitempty"`
@@ -182,6 +183,9 @@ func (c Config) Validate() error {
 	}
 	if c.TLSHybridOnly && !hasTLSCarrier(c) {
 		return errors.New("TLS hybrid key exchange requires a TLS carrier")
+	}
+	if c.CapacityMode != "" && c.CapacityMode != "auto" && c.CapacityMode != "fixed" {
+		return errors.New("invalid capacity mode")
 	}
 	if c.MaxStreams < 1 || c.MaxStreams > maxStreams {
 		return errors.New("invalid stream limit")

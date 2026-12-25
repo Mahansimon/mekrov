@@ -165,6 +165,9 @@ func nativeConnectionView(s Stats) connectionView {
 		v.detail += fmt.Sprintf(" · %d active sessions", s.Connections)
 		if s.StreamLimit > 0 {
 			v.detail += fmt.Sprintf(" · %d/%d data slots · %d capacity rejects", s.StreamSlotsUsed, s.StreamLimit, s.CapacityRejected)
+			if s.CapacityPolicy == "auto" {
+				v.detail += fmt.Sprintf(" · auto safe estimate %d; %s (RAM %d MiB free, CPU %.0f%%)", s.CapacityBudget, s.CapacityReason, s.CapacityMemoryMiB, s.CapacityCPU)
+			}
 		}
 	case stateDisconnected:
 		v.detail = "Peer connection was lost; waiting to reconnect"

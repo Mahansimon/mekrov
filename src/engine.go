@@ -33,30 +33,37 @@ type RouteState struct {
 	LastFailureAt string    `json:"last_failure_at,omitempty"`
 }
 type Stats struct {
-	Name             string       `json:"name"`
-	Role             string       `json:"role"`
-	Direction        string       `json:"direction"`
-	Mode             string       `json:"mode"`
-	Profile          string       `json:"profile"`
-	Active           string       `json:"active"`
-	Routes           []RouteState `json:"routes"`
-	Connections      int64        `json:"connections"`
-	StreamLimit      int          `json:"stream_limit,omitempty"`
-	StreamSlotsUsed  int          `json:"stream_slots_used,omitempty"`
-	CapacityRejected uint64       `json:"capacity_rejected,omitempty"`
-	Total            uint64       `json:"total_connections"`
-	Upload           uint64       `json:"upload_bytes"`
-	Download         uint64       `json:"download_bytes"`
-	Drops            uint64       `json:"udp_drops"`
-	Switches         uint64       `json:"switches"`
-	LastError        string       `json:"last_error,omitempty"`
-	Forced           string       `json:"forced,omitempty"`
-	FailoverHistory  []string     `json:"failover_history,omitempty"`
-	Uptime           int64        `json:"uptime_seconds"`
-	PeerState        string       `json:"peer_state,omitempty"`
-	LastFailure      string       `json:"last_failure,omitempty"`
-	LastFailureAt    string       `json:"last_failure_at,omitempty"`
-	LastConnectedAt  string       `json:"last_connected_at,omitempty"`
+	Name              string       `json:"name"`
+	Role              string       `json:"role"`
+	Direction         string       `json:"direction"`
+	Mode              string       `json:"mode"`
+	Profile           string       `json:"profile"`
+	Active            string       `json:"active"`
+	Routes            []RouteState `json:"routes"`
+	Connections       int64        `json:"connections"`
+	StreamLimit       int          `json:"stream_limit,omitempty"`
+	StreamSlotsUsed   int          `json:"stream_slots_used,omitempty"`
+	CapacityRejected  uint64       `json:"capacity_rejected,omitempty"`
+	CapacityPolicy    string       `json:"capacity_policy,omitempty"`
+	CapacityBudget    int          `json:"capacity_budget,omitempty"`
+	CapacityReason    string       `json:"capacity_reason,omitempty"`
+	CapacityMemoryMiB uint64       `json:"capacity_memory_mib,omitempty"`
+	CapacityFDUsed    uint64       `json:"capacity_fd_used,omitempty"`
+	CapacityFDLimit   uint64       `json:"capacity_fd_limit,omitempty"`
+	CapacityCPU       float64      `json:"capacity_cpu_pct,omitempty"`
+	Total             uint64       `json:"total_connections"`
+	Upload            uint64       `json:"upload_bytes"`
+	Download          uint64       `json:"download_bytes"`
+	Drops             uint64       `json:"udp_drops"`
+	Switches          uint64       `json:"switches"`
+	LastError         string       `json:"last_error,omitempty"`
+	Forced            string       `json:"forced,omitempty"`
+	FailoverHistory   []string     `json:"failover_history,omitempty"`
+	Uptime            int64        `json:"uptime_seconds"`
+	PeerState         string       `json:"peer_state,omitempty"`
+	LastFailure       string       `json:"last_failure,omitempty"`
+	LastFailureAt     string       `json:"last_failure_at,omitempty"`
+	LastConnectedAt   string       `json:"last_connected_at,omitempty"`
 }
 type link struct {
 	ep           Endpoint
@@ -145,7 +152,7 @@ type Engine struct {
 	tunProxy                         *localForwarder
 	connections                      atomic.Int64
 	total, up, down, drops, switches atomic.Uint64
-	sem                              chan struct{}
+	gate                             *adaptiveGate
 	authSem                          chan struct{}
 	headerSem                        chan struct{}
 	apiSem                           chan struct{}
@@ -167,13 +174,18 @@ func NewEngine(c Config) (*Engine, error) {
 		return nil, e
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	return &Engine{c: c, ctx: ctx, cancel: cancel, started: time.Now(), links: map[string]*link{}, errors: map[string]string{}, peerEvents: map[string]peerHistory{}, sem: make(chan struct{}, c.MaxStreams), authSem: make(chan struct{}, 32), headerSem: make(chan struct{}, max(64, min(c.MaxStreams+16, 512))), apiSem: make(chan struct{}, 16), benchSem: make(chan struct{}, 2), tunSem: make(chan struct{}, 16), flows: map[string]*udpFlow{}, lookup: map[udpKey]*udpFlow{}, remote: map[udpKey]*remoteFlow{}}, nil
+	return &Engine{c: c, ctx: ctx, cancel: cancel, started: time.Now(), links: map[string]*link{}, errors: map[string]string{}, peerEvents: map[string]peerHistory{}, gate: newAdaptiveGate(c), authSem: make(chan struct{}, 32), headerSem: make(chan struct{}, max(64, min(c.MaxStreams+16, 512))), apiSem: make(chan struct{}, 16), benchSem: make(chan struct{}, 2), tunSem: make(chan struct{}, 16), flows: map[string]*udpFlow{}, lookup: map[udpKey]*udpFlow{}, remote: map[udpKey]*remoteFlow{}}, nil
 }
 func (e *Engine) listenerSide() bool {
 	return e.c.Mode != "tun" && (e.c.Role == "server" && e.c.Direction == "reverse" || e.c.Role == "client" && e.c.Direction == "direct")
 }
 func (e *Engine) startTask(f func()) { e.wg.Add(1); go func() { defer e.wg.Done(); f() }() }
 func (e *Engine) Start() error {
+	var sampler *resourceSampler
+	if capacityMode(e.c) == "auto" {
+		sampler = &resourceSampler{}
+		e.gate.Update(sampler.Read())
+	}
 	if e.c.Mode == "tun" && e.tun == nil {
 		d, err := openTunnelDevice(e.c)
 		if err != nil {
@@ -244,6 +256,9 @@ func (e *Engine) Start() error {
 		}
 		e.startTask(e.tunLoop)
 	}
+	if sampler != nil {
+		e.startTask(func() { e.capacityLoop(sampler) })
+	}
 	e.startTask(e.expireFlows)
 	return nil
 }
@@ -293,14 +308,19 @@ func (e *Engine) Close() {
 		}
 		e.mu.Unlock()
 		e.flowMu.Lock()
-		for _, f := range e.flows {
+		for k, f := range e.flows {
+			delete(e.flows, k)
+			delete(e.lookup, udpKey{f.l, f.id})
+			e.gate.Release()
 			f.mu.Lock()
 			if f.st != nil {
 				f.st.Close()
 			}
 			f.mu.Unlock()
 		}
-		for _, r := range e.remote {
+		for k, r := range e.remote {
+			delete(e.remote, k)
+			e.gate.Release()
 			r.c.Close()
 		}
 		e.flowMu.Unlock()
@@ -588,12 +608,32 @@ func (e *Engine) awaitLink() *link {
 		}
 	}
 }
+func (e *Engine) capacityLoop(sampler *resourceSampler) {
+	prev := e.gate.Snapshot()
+	log.Printf("Adaptive capacity: %s (%s)", prev.description(), prev.Reason)
+	tick := time.NewTicker(time.Second)
+	defer tick.Stop()
+	for {
+		select {
+		case <-e.ctx.Done():
+			return
+		case <-tick.C:
+			e.gate.Update(sampler.Read())
+			cur := e.gate.Snapshot()
+			if cur.Limit != prev.Limit || cur.Reason != prev.Reason {
+				log.Printf("Adaptive capacity: %s (%s); existing flows unchanged", cur.description(), cur.Reason)
+				prev = cur
+			}
+		}
+	}
+}
 func (e *Engine) rejectCapacity(reason string) {
 	n := e.capacityRejected.Add(1)
 	now := time.Now().UnixNano()
 	last := e.capacityLogAt.Load()
 	if (last == 0 || now-last >= int64(10*time.Second)) && e.capacityLogAt.CompareAndSwap(last, now) && e.ctx.Err() == nil {
-		log.Printf("Capacity: %s (%d/%d data slots used, rejected %d); established peer is not reset", reason, len(e.sem), cap(e.sem), n)
+		v := e.gate.Snapshot()
+		log.Printf("Capacity: %s (%d/%d data slots used, rejected %d; %s); established peer is not reset", reason, v.Used, v.Limit, n, v.Reason)
 	}
 }
 func (e *Engine) tcpLoop() {
@@ -602,10 +642,9 @@ func (e *Engine) tcpLoop() {
 		if err != nil {
 			return
 		}
-		select {
-		case e.sem <- struct{}{}:
+		if e.gate.Acquire() {
 			e.startTask(func() {
-				defer func() { <-e.sem }()
+				defer e.gate.Release()
 				defer c.Close()
 				l := e.awaitLink()
 				if l == nil {
@@ -644,7 +683,7 @@ func (e *Engine) tcpLoop() {
 				s.SetDeadline(time.Time{})
 				e.bridge(c, s, true)
 			})
-		default:
+		} else {
 			e.rejectCapacity("incoming connection limit reached")
 			c.Close()
 		}
@@ -735,7 +774,16 @@ func (e *Engine) dispatchStream(s Stream) {
 	var slots chan struct{}
 	switch h[0] {
 	case opTCP, opUDP:
-		slots = e.sem
+		if e.gate.Acquire() {
+			<-e.headerSem
+			defer e.gate.Release()
+			e.handleStream(s, h[0])
+		} else {
+			defer func() { <-e.headerSem }()
+			e.rejectCapacity("peer data capacity reached")
+			_ = writeAll(s, []byte{2})
+		}
+		return
 	case opBench:
 		slots = e.benchSem
 	case opTUN:
@@ -865,6 +913,7 @@ func (e *Engine) udpLoop() {
 		if f != nil && f.l != l {
 			delete(e.lookup, udpKey{f.l, f.id})
 			delete(e.flows, key)
+			e.gate.Release()
 			f.mu.Lock()
 			if f.st != nil {
 				f.st.Close()
@@ -872,7 +921,7 @@ func (e *Engine) udpLoop() {
 			f.mu.Unlock()
 			f = nil
 		}
-		if f == nil && len(e.flows) < e.c.MaxStreams {
+		if f == nil && e.gate.Acquire() {
 			f = &udpFlow{l: l, id: e.flowID.Add(1), addr: a}
 			e.flows[key] = f
 			e.lookup[udpKey{l, f.id}] = f
@@ -880,6 +929,7 @@ func (e *Engine) udpLoop() {
 		}
 		e.flowMu.Unlock()
 		if f == nil {
+			e.rejectCapacity("UDP flow capacity reached")
 			e.drops.Add(1)
 			continue
 		}
@@ -997,7 +1047,7 @@ func (e *Engine) remoteDatagram(l *link, id uint64, p []byte) {
 	key := udpKey{l, id}
 	e.flowMu.Lock()
 	f := e.remote[key]
-	if f == nil && len(e.remote) < e.c.MaxStreams {
+	if f == nil && e.gate.Acquire() {
 		a, err := net.ResolveUDPAddr("udp", addrFor(e.c.TargetHost, e.c.TargetPort))
 		if err == nil {
 			c, err := net.DialUDP("udp", nil, a)
@@ -1007,6 +1057,9 @@ func (e *Engine) remoteDatagram(l *link, id uint64, p []byte) {
 				e.remote[key] = f
 				e.startTask(func() { e.remoteReplies(key, f) })
 			}
+		}
+		if f == nil {
+			e.gate.Release()
 		}
 	}
 	e.flowMu.Unlock()
@@ -1026,6 +1079,7 @@ func (e *Engine) remoteReplies(key udpKey, f *remoteFlow) {
 		e.flowMu.Lock()
 		if e.remote[key] == f {
 			delete(e.remote, key)
+			e.gate.Release()
 		}
 		e.flowMu.Unlock()
 	}()
@@ -1060,6 +1114,7 @@ func (e *Engine) expireFlows() {
 			for k, f := range e.flows {
 				if f.last.Load() < cutoff {
 					delete(e.flows, k)
+					e.gate.Release()
 					delete(e.lookup, udpKey{f.l, f.id})
 					f.mu.Lock()
 					if f.st != nil {
@@ -1071,6 +1126,7 @@ func (e *Engine) expireFlows() {
 			for k, f := range e.remote {
 				if f.last.Load() < cutoff {
 					delete(e.remote, k)
+					e.gate.Release()
 					f.c.Close()
 				}
 			}
@@ -1087,8 +1143,16 @@ func (e *Engine) Status() Stats {
 		active = chosen.ep.Transport
 	}
 	s := Stats{Name: e.c.Name, Role: e.c.Role, Direction: e.c.Direction, Mode: e.c.Mode, Profile: e.c.Profile, Active: active, Connections: e.connections.Load(), Total: e.total.Load(), Upload: e.up.Load(), Download: e.down.Load(), Drops: e.drops.Load(), Switches: e.switches.Load(), Uptime: int64(time.Since(e.started).Seconds())}
-	s.StreamLimit = cap(e.sem)
-	s.StreamSlotsUsed = len(e.sem)
+	v := e.gate.Snapshot()
+	s.StreamLimit = v.Limit
+	s.StreamSlotsUsed = v.Used
+	s.CapacityPolicy = v.Mode
+	s.CapacityBudget = v.Budget
+	s.CapacityReason = v.Reason
+	s.CapacityMemoryMiB = v.MemoryMiB
+	s.CapacityFDUsed = v.FDUsed
+	s.CapacityFDLimit = v.FDLimit
+	s.CapacityCPU = v.CPU
 	s.CapacityRejected = e.capacityRejected.Load()
 	s.Forced = e.forced
 	s.FailoverHistory = append([]string(nil), e.history...)

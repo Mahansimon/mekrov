@@ -13,7 +13,7 @@
 برای لینوکس x86_64 با systemd؛ روی هر دو سرور اجرا کنید.
 
 ```bash
-curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https://github.com/Mahansimon/mekrov/releases/download/v0.2.0-rc3/Mekrov-0.2.0-rc3.sh -o mekrov.sh && echo 'fc78c4b4f168f884429a7557ae1aebcd91cb60073b400e29ea50aa63cf1e7111  mekrov.sh' | sha256sum -c - && sudo bash mekrov.sh
+curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https://github.com/Mahansimon/mekrov/releases/download/v0.2.0-rc4/Mekrov-0.2.0-rc4.sh -o mekrov.sh && echo 'a8fcb5fe86cf23b05761242c1e3c8b839b8ab6eabb51d0c9e4aecb3dda5fa60e  mekrov.sh' | sha256sum -c - && sudo bash mekrov.sh
 ```
 
 ## نصب آفلاین
@@ -21,19 +21,23 @@ curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https
 فایل تکی نصب را از [Releases](https://github.com/Mahansimon/mekrov/releases) دانلود و به سرور منتقل کنید.
 
 ```bash
-sudo bash Mekrov-0.2.0-rc3.sh
+sudo bash Mekrov-0.2.0-rc4.sh
 ```
 
 برای ورود مجدد به منو: `sudo mekrov`
 
-## به‌روزرسانی از rc2
+## ظرفیت خودکار و به‌روزرسانی
 
-در rc3 ظرفیت اتصال کاربران از Health Check، احراز هویت و API مدیریت جدا شده
-است؛ پر شدن ظرفیت کاربران دیگر موجب قطع عمدی کل تونل نمی‌شود. کانفیگ‌ها و
-لینک‌های قبلی سازگارند. روی هر دو سرور نصب کنید، سپس از Manage Tunnels همان
-تونل را در هر دو سمت Restart کنید. نصب به‌تنهایی تونل‌ها را ری‌استارت
-نمی‌کند؛ ری‌استارت کوتاه‌مدت ارتباط همان تونل را قطع می‌کند. سقف کانفیگ‌های
-قدیمی حفظ می‌شود، مقدار پیش‌فرض تونل جدید ۱۰۲۴ و سقف قابل تنظیم ۲۰۴۸ است.
+در rc4 ظرفیت کاربران از Health Check و API مدیریت جداست. حالت AUTO بر اساس
+RAM آزاد، محدودیت حافظهٔ محیط، CPU و فایل‌دسکریپتورهای فرآیند، ظرفیت را
+افزایش می‌دهد و در فشار شدید فقط پذیرش اتصال جدید را محدود می‌کند.
+اتصال‌های موجود توسط کنترل ظرفیت قطع نمی‌شوند. سقف ایمنی پیاده‌سازی ۸۱۹۲
+است، نه تضمین ظرفیت واقعی سرور. حالت FIXED نیز قابل انتخاب است.
+
+کانفیگ‌های نسخهٔ rc3 که حالت ظرفیت مشخص نکرده‌اند خودکار به AUTO می‌روند.
+روی **هر دو سرور** نصب کنید و سپس همان تونل را در Manage Tunnels ری‌استارت
+کنید. نیازی به حذف کانفیگ یا Pairing جدید نیست. ری‌استارت کوتاه‌مدت ارتباط
+را قطع می‌کند؛ نصب به‌تنهایی تونل‌های فعال را ری‌استارت نمی‌کند.
 
 ## امکانات
 
@@ -54,7 +58,7 @@ sudo bash Mekrov-0.2.0-rc3.sh
 
 این نسخه پیش‌انتشار است؛ آزمون محلی انجام شده و آزمون نهایی systemd، TUN و WAN روی میزبان واقعی باقی مانده است. نامرئی بودن قطعی در برابر DPI تضمین نمی‌شود.
 
-- ایران: `sudo bash Mekrov-0.2.0-rc3.sh --test-iran`
-- خارج: `sudo bash Mekrov-0.2.0-rc3.sh --test-foreign`
+- ایران: `sudo bash Mekrov-0.2.0-rc4.sh --test-iran`
+- خارج: `sudo bash Mekrov-0.2.0-rc4.sh --test-foreign`
 
 [سورس و راهنمای ساخت](docs/BUILD.md)

@@ -1,0 +1,362 @@
+package main
+
+// Resource-aware, bounded admission. Existing flows are never torn down by
+// this controller. All peer/control/API quotas remain separate from data.
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"runtime"
+	"runtime/debug"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"golang.org/x/sys/unix"
+)
+
+const adaptiveHardMax = 8192 // implementation safety rail, not a promised capacity
+const mib = uint64(1024 * 1024)
+const bytesPerFlow = mib
+
+type resourceReading struct {
+	MemoryAvailable uint64
+	MemoryTotal     uint64
+	FDUsed          uint64
+	FDLimit         uint64
+	ProcessCPU      float64
+	HostCPU         float64
+	Known           bool
+	CPUKnown        bool
+}
+
+type capacityView struct {
+	Mode      string
+	Used      int
+	Limit     int
+	Budget    int
+	Reason    string
+	MemoryMiB uint64
+	FDUsed    uint64
+	FDLimit   uint64
+	CPU       float64
+	HostCPU   float64
+}
+
+func capacityMode(c Config) string {
+	if c.CapacityMode == "fixed" {
+		return "fixed"
+	}
+	return "auto"
+}
+func transportStreamCeiling(c Config) int {
+	if capacityMode(c) == "auto" {
+		return adaptiveHardMax
+	}
+	return c.MaxStreams
+}
+
+type adaptiveGate struct {
+	mu         sync.Mutex
+	mode       string
+	base       int
+	fallback   int
+	used       int
+	limit      int
+	budget     int
+	canGrow    bool
+	paused     bool
+	reason     string
+	reading    resourceReading
+	sampledAt  time.Time
+	hotSamples int
+}
+
+func newAdaptiveGate(c Config) *adaptiveGate {
+	configured := max(1, c.MaxStreams)
+	base := configured
+	mode := capacityMode(c)
+	if mode == "auto" && c.CapacityMode == "" {
+		// Existing rc3 default configurations now bootstrap adaptively; a local
+		// explicit fixed policy remains available. Resource sampling caps the
+		// target before the first connection is accepted.
+		base = max(base, defaultMaxStreams)
+	}
+	g := &adaptiveGate{mode: mode, base: base, fallback: configured, limit: configured, budget: configured, reason: "configured fixed quota"}
+	if mode == "auto" {
+		g.reason = "waiting for resource sample"
+	}
+	return g
+}
+func (g *adaptiveGate) Acquire() bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.paused {
+		return false
+	}
+	if g.mode == "auto" && g.canGrow && time.Since(g.sampledAt) < 4*time.Second &&
+		(g.used+1)*100 >= g.limit*85 && g.budget > g.limit {
+		g.limit = min(g.budget, g.limit+max(128, g.limit/4))
+	}
+	if g.used >= g.limit {
+		return false
+	}
+	g.used++
+	return true
+}
+func (g *adaptiveGate) Release() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.used > 0 {
+		g.used--
+	}
+}
+func (g *adaptiveGate) Snapshot() capacityView {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return capacityView{Mode: g.mode, Used: g.used, Limit: g.limit, Budget: g.budget, Reason: g.reason,
+		MemoryMiB: g.reading.MemoryAvailable / mib, FDUsed: g.reading.FDUsed, FDLimit: g.reading.FDLimit,
+		CPU: g.reading.ProcessCPU, HostCPU: g.reading.HostCPU}
+}
+
+// The budget is deliberately conservative. Available memory and fd headroom
+// are measured, not inferred from the number of connected users. CPU
+// saturation freezes growth; resource pressure can lower future admissions,
+// but no existing connection is evicted. A failed sample never expands quota.
+func (g *adaptiveGate) Update(r resourceReading) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.reading = r
+	g.sampledAt = time.Now()
+	if g.mode == "fixed" {
+		return
+	}
+	if !r.Known || r.MemoryTotal == 0 || r.FDLimit == 0 {
+		g.canGrow = false
+		g.budget = min(g.budget, g.fallback)
+		g.limit = min(g.limit, g.budget)
+		g.reason = "resource sample unavailable; growth paused"
+		return
+	}
+	reserveMem := max(32*mib, min(256*mib, r.MemoryTotal/8))
+	reserveFD := max(uint64(64), min(uint64(2048), r.FDLimit/10))
+	memRoom := uint64(0)
+	if r.MemoryAvailable > reserveMem {
+		memRoom = (r.MemoryAvailable - reserveMem) / bytesPerFlow
+	}
+	fdRoom := uint64(0)
+	if r.FDLimit > r.FDUsed && r.FDLimit-r.FDUsed > reserveFD {
+		fdRoom = (r.FDLimit - r.FDUsed - reserveFD) / 2
+	}
+	extra := min(memRoom, fdRoom, uint64(adaptiveHardMax))
+	g.budget = min(adaptiveHardMax, g.used+int(extra))
+	g.limit = min(g.limit, g.budget)
+	if r.MemoryAvailable <= reserveMem || fdRoom == 0 {
+		g.canGrow = false
+		g.paused = true
+		g.reason = "memory or file descriptor reserve reached; new flows paused"
+		return
+	}
+	if r.CPUKnown && (r.ProcessCPU >= 90 || r.HostCPU >= 95) {
+		if r.ProcessCPU >= 97 || r.HostCPU >= 98 {
+			g.hotSamples++
+		} else {
+			g.hotSamples = 0
+		}
+		g.canGrow = false
+		g.reason = "CPU busy; automatic growth paused"
+		if g.hotSamples >= 2 {
+			g.limit = min(g.limit, g.used)
+			g.paused = true
+			g.reason = "sustained CPU saturation; new flow admission paused"
+		}
+		return
+	}
+	g.hotSamples = 0
+	g.paused = false
+	g.canGrow = r.CPUKnown
+	g.reason = "resource headroom available"
+	if !r.CPUKnown {
+		g.reason = "CPU sample pending; growth paused"
+	}
+	if g.limit < min(g.base, g.budget) {
+		g.limit = min(g.base, g.budget)
+	}
+	if g.canGrow && g.used*100 >= g.limit*85 && g.budget > g.limit {
+		g.limit = min(g.budget, g.limit+max(128, g.limit/4))
+	}
+}
+
+type resourceSampler struct {
+	lastTime      time.Time
+	lastCPU       float64
+	lastHostTotal uint64
+	lastHostIdle  uint64
+}
+
+func hostMemory() (uint64, uint64, bool) {
+	raw, e := os.ReadFile("/proc/meminfo")
+	if e != nil {
+		return 0, 0, false
+	}
+	var total, avail uint64
+	for _, line := range strings.Split(string(raw), "\n") {
+		f := strings.Fields(line)
+		if len(f) < 2 {
+			continue
+		}
+		n, e := strconv.ParseUint(f[1], 10, 64)
+		if e != nil {
+			continue
+		}
+		switch f[0] {
+		case "MemTotal:":
+			total = n * 1024
+		case "MemAvailable:":
+			avail = n * 1024
+		}
+	}
+	return avail, total, total > 0
+}
+
+func readUintFile(path string) (uint64, bool) {
+	b, e := os.ReadFile(path)
+	if e != nil {
+		return 0, false
+	}
+	v, e := strconv.ParseUint(strings.TrimSpace(string(b)), 10, 64)
+	return v, e == nil
+}
+
+// Respect cgroup-v2 ancestors' memory.max and memory.high as well as
+// system MemAvailable. A container or systemd unit may be tighter than host.
+func effectiveMemory(avail, total uint64) (uint64, uint64) {
+	b, e := os.ReadFile("/proc/self/cgroup")
+	if e != nil {
+		return avail, total
+	}
+	root := "/sys/fs/cgroup"
+	for _, line := range strings.Split(string(b), "\n") {
+		if !strings.HasPrefix(line, "0::") {
+			continue
+		}
+		rel := filepath.Clean("/" + strings.TrimPrefix(line, "0::"))
+		dir := filepath.Join(root, strings.TrimPrefix(rel, "/"))
+		for {
+			current, ok := readUintFile(filepath.Join(dir, "memory.current"))
+			if ok {
+				for _, file := range []string{"memory.max", "memory.high"} {
+					lim, valid := readUintFile(filepath.Join(dir, file))
+					if !valid || lim == 0 {
+						continue
+					}
+					total = min(total, lim)
+					head := uint64(0)
+					if lim > current {
+						head = lim - current
+					}
+					avail = min(avail, head)
+				}
+			}
+			if dir == root {
+				break
+			}
+			next := filepath.Dir(dir)
+			if next == dir || !strings.HasPrefix(next, root) {
+				break
+			}
+			dir = next
+		}
+		break
+	}
+	return avail, total
+}
+
+func processCPUSeconds() (float64, bool) {
+	var r unix.Rusage
+	if unix.Getrusage(unix.RUSAGE_SELF, &r) != nil {
+		return 0, false
+	}
+	return float64(r.Utime.Nano()+r.Stime.Nano()) / 1e9, true
+}
+func hostCPUTicks() (uint64, uint64, bool) {
+	raw, e := os.ReadFile("/proc/stat")
+	if e != nil {
+		return 0, 0, false
+	}
+	f := strings.Fields(strings.SplitN(string(raw), "\n", 2)[0])
+	if len(f) < 5 || f[0] != "cpu" {
+		return 0, 0, false
+	}
+	var total, idle uint64
+	for i := 1; i < len(f) && i <= 8; i++ {
+		n, e := strconv.ParseUint(f[i], 10, 64)
+		if e != nil {
+			return 0, 0, false
+		}
+		total += n
+		if i == 4 || i == 5 {
+			idle += n
+		}
+	}
+	return total, idle, true
+}
+func (p *resourceSampler) Read() resourceReading {
+	var r resourceReading
+	avail, total, memOK := hostMemory()
+	if memOK {
+		r.MemoryAvailable, r.MemoryTotal = effectiveMemory(avail, total)
+		// If the operator set a finite Go runtime memory budget, respect
+		// its remaining headroom as an additional guard. A Go limit is
+		// soft, not a cgroup memory ceiling.
+		soft := debug.SetMemoryLimit(-1)
+		if soft > 0 && soft < int64(1<<60) {
+			var ms runtime.MemStats
+			runtime.ReadMemStats(&ms)
+			used := ms.Sys - min(ms.HeapReleased, ms.Sys)
+			lim := uint64(soft)
+			free := uint64(0)
+			if lim > used {
+				free = lim - used
+			}
+			r.MemoryTotal = min(r.MemoryTotal, lim)
+			r.MemoryAvailable = min(r.MemoryAvailable, free)
+		}
+	}
+	var lim unix.Rlimit
+	fdOK := unix.Getrlimit(unix.RLIMIT_NOFILE, &lim) == nil
+	if fdOK {
+		r.FDLimit = lim.Cur
+		if r.FDLimit > uint64(adaptiveHardMax*64) {
+			r.FDLimit = uint64(adaptiveHardMax * 64)
+		}
+	}
+	entries, e := os.ReadDir("/proc/self/fd")
+	if e == nil {
+		r.FDUsed = uint64(len(entries))
+	}
+	r.Known = memOK && fdOK && e == nil
+	now := time.Now()
+	cpu, cpuOK := processCPUSeconds()
+	ht, hi, hostOK := hostCPUTicks()
+	elapsed := now.Sub(p.lastTime).Seconds()
+	if !p.lastTime.IsZero() && elapsed > 0 && cpuOK && cpu >= p.lastCPU {
+		r.ProcessCPU = max(0, (cpu-p.lastCPU)*100/(elapsed*float64(max(1, runtime.GOMAXPROCS(0)))))
+		r.CPUKnown = true
+	}
+	if hostOK && p.lastHostTotal > 0 && ht > p.lastHostTotal && hi >= p.lastHostIdle {
+		d := ht - p.lastHostTotal
+		idle := min(d, hi-p.lastHostIdle)
+		r.HostCPU = 100 * float64(d-idle) / float64(d)
+	}
+	p.lastTime, p.lastCPU, p.lastHostTotal, p.lastHostIdle = now, cpu, ht, hi
+	return r
+}
+
+func (v capacityView) description() string {
+	if v.Mode == "fixed" {
+		return fmt.Sprintf("fixed %d/%d", v.Used, v.Limit)
+	}
+	return fmt.Sprintf("auto %d/%d · safe estimate %d · RAM %d MiB free · FD %d/%d · CPU %.0f%%", v.Used, v.Limit, v.Budget, v.MemoryMiB, v.FDUsed, v.FDLimit, v.CPU)
+}

@@ -16,6 +16,10 @@ import (
 
 func capacityPair(t *testing.T, carrier string, limit int) (*Engine, *Engine, int) {
 	t.Helper()
+	return capacityPairMode(t, carrier, limit, "fixed")
+}
+func capacityPairMode(t *testing.T, carrier string, limit int, mode string) (*Engine, *Engine, int) {
+	t.Helper()
 	control, published, target := freePort(t, isUDPTransport(carrier)), freePort(t, false), echoTCP(t)
 	s, e := newServer("capacity", "127.0.0.1", "reverse", "tcp", "balanced", carrier, control, published, target)
 	if e != nil {
@@ -23,6 +27,7 @@ func capacityPair(t *testing.T, carrier string, limit int) (*Engine, *Engine, in
 	}
 	s.ListenHost = "127.0.0.1"
 	s.MaxStreams = limit
+	s.CapacityMode = mode
 	s.HealthIntervalSec = 1
 	s.HealthTimeoutSec = 1
 	link, e := makePair(s)
@@ -35,6 +40,7 @@ func capacityPair(t *testing.T, carrier string, limit int) (*Engine, *Engine, in
 	}
 	c.ListenHost = "127.0.0.1"
 	c.MaxStreams = limit
+	c.CapacityMode = mode
 	c.HealthIntervalSec = 1
 	c.HealthTimeoutSec = 1
 	a, e := NewEngine(s)
@@ -110,6 +116,10 @@ func TestCapacityHealthRegression(t *testing.T) {
 }
 func checkCapacityAPI(t *testing.T, e *Engine) {
 	t.Helper()
+	_ = capacityAPI(t, e, true)
+}
+func capacityAPI(t *testing.T, e *Engine, full bool) Stats {
+	t.Helper()
 	if e.api == nil {
 		ln, err := net.Listen("tcp", "127.0.0.1:0")
 		if err != nil {
@@ -130,9 +140,10 @@ func checkCapacityAPI(t *testing.T, e *Engine) {
 	if err = json.NewDecoder(conn).Decode(&status); err != nil {
 		t.Fatalf("management API starved: %v", err)
 	}
-	if status.StreamSlotsUsed != status.StreamLimit || status.Active == "" {
-		t.Fatalf("expected full capacity and online peer: %+v", status)
+	if (full && status.StreamSlotsUsed != status.StreamLimit) || status.Active == "" {
+		t.Fatalf("expected online peer and valid capacity: %+v", status)
 	}
+	return status
 }
 func rejectExtra(t *testing.T, p int) {
 	t.Helper()

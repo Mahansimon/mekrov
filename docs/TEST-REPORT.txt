@@ -1,26 +1,26 @@
-Mekrov 0.2.0-rc3 — local verification, not production certification
+Mekrov 0.2.0-rc4 — adaptive admission, local verification
 
-RC2 regression reproduced: a reverse native Mekrov TCP tunnel configured for
-8 stream slots lost seven established streams and repeatedly reconnected
-after three failed application health probes, matching the reported failure.
-Root cause: the carrier's authentication, forwarded data, probe dispatch and
-management API shared one admission queue. The authenticated server carrier
-also held a data slot for its full lifetime.
-
-RC3 changes and results:
-- Separate bounded auth, header, data, benchmark, TUN and management pools.
-  Rejection due to a full data quota does not tear down the carrier.
-- Additional native mux control check before resetting a link after failed
-  application probes, and capacity counters/diagnostic events.
-- At saturated 8-slot quota: native Mekrov TCP, QUIC and WSS each retained
-  all established flows, rejected overflow, kept management API responsive.
-- Full 512-session load: 60 seconds; 626,008,064 verified bytes each
-  direction; 28 excess connections rejected; zero carrier reconnections.
-  Management status API was repeatedly queried on both peers at full quota.
-- 33 top-level and 34 subtests passed (28.663 s); optional heavy-load test
-  separately passed above. go vet passed. Targeted race tests passed (22.756 s).
-- Existing pairing/wire protocol unchanged. Existing stream cap stays
-  configured; new defaults 1024, allowable 1–2048.
-- FRP integration regression uses the official binaries; prior TUN and
-  security features remain. Real VPS WAN and kernel TUN still require
-  validation; no claim of DPI invisibility or unconditional stability.
+- Native core retains rc3's isolated control, auth, health, TUN and
+  management pools. AUTO admission independently measures memory, FD
+  and CPU headroom. New admission is paused under sustained pressure;
+  there is no capacity-driven eviction of established connections.
+- Resource simulation with 2 GiB and 3 GiB total memory, 75% available:
+  initial estimated admission budgets 1280 and 2048, respectively.
+  Existing flows were retained when available memory was reduced.
+- End-to-end native Mekrov TCP loopback, starting quota 512: 1024
+  actual simultaneous sessions for 60 s; 501,219,328 verified bytes in
+  each direction; effective quota grew to 1250; management stayed
+  responsive, zero carrier reconnections.
+- Constrained Go-runtime pressure test, GOMAXPROCS=2 and GOMEMLIMIT=1400MiB
+  (soft limit, not a Linux cgroup enforcement): 2048 actual simultaneous
+  forwarded TCP sessions held for 60 s, 954,476,544 verified bytes each
+  direction, zero carrier reconnections; effective quota adjusted to 2584
+  under measured resource headroom. Management checked every 5 s on both peers.
+  This was a local same-process two-endpoint test, NOT actual user VPS hardware.
+- Unit tests cover dynamic growth, resource pressure, fixed mode, unavailable
+  resource samples, concurrent slot accounting and legacy-config migration.
+- Core regression, FRP official-binary matrix, UI and prior capacity tests
+  preserved. Targeted race checks and go vet passed.
+- Auto implementation safety rail: 8192 flows, heavily resource-dependent;
+  no claim of guaranteed 8192 capacity or zero downtime. FRP sidecar has
+  separate resource behavior. Real TUN, systemd and WAN tests remain pending.

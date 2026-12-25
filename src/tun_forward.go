@@ -53,7 +53,7 @@ type localForwarder struct {
 	mu          sync.Mutex
 	connections map[net.Conn]struct{}
 	flows       map[string]*udpRelay
-	slots       chan struct{}
+	gate        *adaptiveGate
 	once        sync.Once
 	wg          sync.WaitGroup
 }
@@ -72,11 +72,14 @@ func startTUNForward(e *Engine) (*localForwarder, error) {
 		listen = addrFor(parsedAddr(c.Overlay4).String(), c.TUNRelayPort)
 		target = addrFor(c.TargetHost, c.TargetPort)
 	}
-	return newLocalForwarder(e.ctx, c.TUNForward, listen, target, c.MaxStreams)
+	return newLocalForwarderWithGate(e.ctx, c.TUNForward, listen, target, e.gate)
 }
 func newLocalForwarder(parent context.Context, proto, listen, target string, max int) (*localForwarder, error) {
+	return newLocalForwarderWithGate(parent, proto, listen, target, newAdaptiveGate(Config{MaxStreams: max, CapacityMode: "fixed"}))
+}
+func newLocalForwarderWithGate(parent context.Context, proto, listen, target string, gate *adaptiveGate) (*localForwarder, error) {
 	ctx, cancel := context.WithCancel(parent)
-	p := &localForwarder{ctx: ctx, cancel: cancel, target: target, connections: map[net.Conn]struct{}{}, flows: map[string]*udpRelay{}, slots: make(chan struct{}, max)}
+	p := &localForwarder{ctx: ctx, cancel: cancel, target: target, connections: map[net.Conn]struct{}{}, flows: map[string]*udpRelay{}, gate: gate}
 	if proto == "tcp" {
 		ln, e := net.Listen("tcp", listen)
 		if e != nil {
@@ -128,16 +131,15 @@ func (p *localForwarder) tcpLoop() {
 		if e != nil {
 			return
 		}
-		select {
-		case p.slots <- struct{}{}:
+		if p.gate.Acquire() {
 			if !p.track(a) {
-				<-p.slots
+				p.gate.Release()
 				return
 			}
 			p.wg.Add(1)
 			go func() {
 				defer p.wg.Done()
-				defer func() { <-p.slots; p.untrack(a) }()
+				defer func() { p.gate.Release(); p.untrack(a) }()
 				b, e := (&net.Dialer{Timeout: 5 * time.Second}).DialContext(p.ctx, "tcp", p.target)
 				if e != nil {
 					return
@@ -160,7 +162,7 @@ func (p *localForwarder) tcpLoop() {
 				case <-time.After(15 * time.Second):
 				}
 			}()
-		default:
+		} else {
 			a.Close()
 		}
 	}
@@ -183,13 +185,15 @@ func (p *localForwarder) udpLoop() {
 			p.mu.Unlock()
 			return
 		}
-		if f == nil && len(p.flows) < cap(p.slots) {
+		if f == nil && p.gate.Acquire() {
 			c, e := net.DialUDP("udp", nil, dst)
 			if e == nil {
 				f = &udpRelay{c, a}
 				p.flows[key] = f
 				p.wg.Add(1)
 				go func() { defer p.wg.Done(); p.udpReply(key, f) }()
+			} else {
+				p.gate.Release()
 			}
 		}
 		p.mu.Unlock()
@@ -205,6 +209,7 @@ func (p *localForwarder) udpReply(key string, f *udpRelay) {
 		p.mu.Lock()
 		if p.flows[key] == f {
 			delete(p.flows, key)
+			p.gate.Release()
 		}
 		p.mu.Unlock()
 	}()

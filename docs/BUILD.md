@@ -50,3 +50,19 @@ no guarantee of DPI invisibility, anonymity or production suitability.
 Bundled official FRP v0.72.1 binaries are available from the
 [FRP project](https://github.com/fatedier/frp/releases/tag/v0.72.1).
 Third-party license notices are preserved under `licenses/`.
+
+## Adaptive-capacity pressure check
+
+For a local, deliberately constrained Go runtime test (not a hard OS
+memory limit or a real two-VPS benchmark):
+
+```bash
+cd src
+GOMAXPROCS=2 GOMEMLIMIT=1400MiB MEKROV_ADAPTIVE_TEST=1 MEKROV_ADAPTIVE_SESSIONS=2048 go test -run TestAdaptiveReal1024 -v -timeout 150s
+```
+
+The test exercises actual forwarded connections from a starting quota of
+512 and repeatedly checks both management endpoints. The gate's separate
+unit tests inject memory/CPU/file-descriptor pressure and test accounting,
+growth, and recovery. AUTO uses an implementation safety rail of 8192; do
+not infer that every server can sustain that many connections.

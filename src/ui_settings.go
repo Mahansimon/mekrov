@@ -161,7 +161,7 @@ func hasRoute(c Config, names ...string) bool {
 
 func showAdvancedSummary(c Config) {
 	heading("ADVANCED SETTINGS")
-	fmt.Printf("  Profile: %s · Stream limit: %d\n", c.Profile, c.MaxStreams)
+	fmt.Printf("  Profile: %s · Capacity: %s · Stream limit: %d (starting value in auto mode)\n", c.Profile, capacityMode(c), c.MaxStreams)
 	fmt.Printf("  Connection timeout: %ds · Keepalive: %ds\n", seconds(connectTimeout(c)), seconds(keepalivePeriod(c)))
 	fmt.Printf("  Health interval / timeout: %ds / %ds\n", seconds(healthInterval(c)), seconds(healthTimeout(c)))
 	if c.Role == "server" {
@@ -196,7 +196,19 @@ func editLocalSettings(c *Config) error {
 	if e != nil {
 		return e
 	}
-	c.MaxStreams, e = promptInt("Maximum concurrent streams", c.MaxStreams, 1, maxStreams)
+	mode, e := choose("Capacity policy", capacityMode(*c), "auto", "fixed")
+	if e != nil {
+		return e
+	}
+	if mode != capacityMode(*c) {
+		c.CapacityMode = mode
+	}
+	label := "Maximum concurrent streams"
+	if mode == "auto" {
+		label = "Starting stream capacity"
+		text("  Automatic growth only when RAM, CPU and FD headroom allow.", "dim")
+	}
+	c.MaxStreams, e = promptInt(label, c.MaxStreams, 1, maxStreams)
 	if e != nil {
 		return e
 	}
@@ -586,7 +598,7 @@ func editCoreTunnel(n string) error {
 			if c.Name != old.Name {
 				return errors.New("new pair has a different name; use Create Client instead")
 			}
-			c.Profile, c.MaxStreams = old.Profile, old.MaxStreams
+			c.Profile, c.MaxStreams, c.CapacityMode = old.Profile, old.MaxStreams, old.CapacityMode
 			c.ConnectTimeoutSec, c.KeepaliveSec = old.ConnectTimeoutSec, old.KeepaliveSec
 			c.HealthIntervalSec, c.HealthTimeoutSec = old.HealthIntervalSec, old.HealthTimeoutSec
 			c.PublishHost, c.TargetHost = old.PublishHost, old.TargetHost
