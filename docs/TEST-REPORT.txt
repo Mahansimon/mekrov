@@ -1,41 +1,26 @@
-Mekrov 0.2.0 — local release verification
-========================================
-- 65 top-level regression tests and 36 subtests passed with the Go race
-  detector enabled; go vet passed. Opt-in 2048-connection and endurance
-  checks were run separately. The legacy optional 512-flow long test was
-  not repeated in this release.
-- Native TCP half-close: previously failing response after 17 seconds
-  arrived intact. Sustained activity extends the inactivity window; an
-  abandoned flow is reset without closing the carrier. TUN TCP forwarding
-  shares this lifecycle. Upstream yamux test suite also passed.
-- Fair TCP pacing: repeated four-flow tests delivered 524,288 bytes in
-  each direction under an 8 Mbps local cap, with fair queued progress.
-  This is shared per-direction payload pacing, not per-user identity.
-- Smart recovery tests verify that actual recent inbound traffic or a
-  successful native probe prevents unnecessary carrier reset. True
-  connectivity failures still trigger reconnection.
-- Peak: 2048 simultaneous forwarded TCP sessions held for 60 seconds,
-  with 929,138,688 verified bytes each direction and no carrier reconnect.
-  Both management interfaces stayed responsive; starting quota 512
-  expanded adaptively, final 2576/2576. GOMAXPROCS=2 and GOMEMLIMIT=1400MiB
-  limited Go execution (soft memory budget, not enforced OS memory cap).
-- Endurance: 100 simultaneous verified sessions held 60 seconds while
-  29 short-lived connections joined and departed. 244,334,592 verified
-  bytes per direction; all data slots released and no carrier reconnect.
-  A 24-hour test was not performed, per operator direction.
-- Backup: native, TUN and official FRP configs, encryption/authentication,
-  wrong passwords, tamper, unsafe paths, collision and staged rollback
-  tested. Unit registration simulated; no production host modified.
-- Analytics: real native forwarding via actual management handler;
-  byte-delta samples, restart/gap handling, privacy and bounded history.
-- Update: stable metadata and download checksum/size/digest checks,
-  version comparisons, malicious metadata/redirect rejection and
-  actual Linux atomic directory exchange/rollback tested on temp paths.
-- CLI: actual PTY at 32/40/48 columns, native command prompts and preserved
-  numeric options; live 24-session local measurement rendered real rates.
-- Six FRP native binary integration cases (TCP, QUIC, KCP × TCP/UDP)
-  passed. The TUN packet/forwarding engine passed local tests.
-- Installer payload integrity and actual Mekrov/FRP version outputs
-  verified. Kernel TUN, production systemd activation and actual two-VPS
-  WAN behavior require validation on those hosts. No guarantee of
-  uninterrupted operation or a particular maximum session count.
+Mekrov 0.2.1 — congestion and stability verification
+===================================================
+- Full engine regression suite passed with the Go race detector, and go vet passed.
+- A local, deterministic paced carrier with authenticated Noise and 1,700
+  established logical streams (90 continuously busy) was tested for 35 seconds
+  at 35 Mbps. All 90 busy streams made verified progress. The identical
+  test against 0.2.0 and 0.2.1 produced the following results:
+                                  0.2.0           0.2.1
+  verified payload bytes          123,801,600     146,735,104
+  carrier probe p95 (ms)               881.4           4.2
+  short request maximum (ms)         1731.0           8.4
+  short request success                  4/4           4/4
+  carrier remained online                yes           yes
+  These are controlled local queue delays, not expected WAN RTT. The user
+  reported roughly 35 Mbps traffic, 1,700 slots and 1.6-second probe RTT.
+- Actual local two-engine forwarding: 1,700 simultaneous TCP flows held
+  for 60 seconds, 820,350,976 verified bytes in each direction and no
+  carrier reconnect, with two Go scheduler CPUs and a 1400 MiB soft memory
+  limit. The automatic gate grew from 512 to 2,229.
+- A stalled pending stream is reset without closing an established peer;
+  existing stream data and inflight accounting are regression-tested.
+- Authenticated cipher and pairing formats are unchanged. Frame and encrypted
+  record writes are coalesced, and buffers reused; no weakened encryption.
+- CPU and available RAM are shown in Live Analytics when measured.
+- Systemd activation, actual two-VPS path, traffic demand and ISP bandwidth are
+  not verified. No promise of zero interruption or increased physical bandwidth.

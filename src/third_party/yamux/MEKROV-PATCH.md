@@ -1,8 +1,13 @@
-# Yamux local patch
+# Yamux local patches
 Exact upstream baseline: github.com/hashicorp/yamux v0.1.2, MPL-2.0 (LICENSE).
-The original yamux wire protocol is unchanged. The only patch to upstream implementation
-is in stream.go: an opt-in, caller-managed CloseWrite for a true TCP half-close, an
-idempotent explicit Reset for aborting one stream, and handling late FIN frames for a
-concurrently reset stream. Generic Close retains the original idle-independent timeout.
-Mekrov is responsible for closing a half-closed flow on inactivity and for resetting
-failed flows. See the engine bridge regression tests and Mekrov-specific upstream tests.
+The original yamux wire protocol is unchanged. The local patches include:
+- An opt-in caller-managed CloseWrite for a true TCP half-close, an idempotent
+  Reset, and handling late FIN frames for a concurrently reset stream.
+- Opt-in bounded bulk frame sizes, prioritized independent control and small
+  frames, and bounded priority bursts to give bulk data continued progress.
+- Context-aware stream admission, accept and ping; isolated pending-open
+  timeout and balanced inflight accounting. The upstream default remains
+  session-wide open timeout unless isolation is explicitly enabled.
+- Combined header/payload writes with the same wire format.
+Mekrov manages half-close inactivity and resets failed flows. See the upstream
+and Mekrov-specific regression and congestion tests.

@@ -85,3 +85,16 @@ not infer that every server can sustain that many connections.
   cap on encryption/framing overhead.
 - See `src/third_party/yamux/MEKROV-PATCH.md` for the local MPL-licensed
   half-close correction. Its wire protocol and pairing format are unchanged.
+
+## Reproduce the 0.2.1 congestion check
+
+```bash
+cd src
+MEKROV_CONGESTION_TEST=1 MEKROV_CONGESTION_ASSERT=1 MEKROV_CONGESTION_SESSIONS=1700 MEKROV_CONGESTION_MBPS=35 MEKROV_CONGESTION_SECONDS=35 MEKROV_CONGESTION_NOISE=1 go test -run TestCongestedMuxNinetyUsers -v -timeout 120s
+```
+
+A paced in-memory link exercises 90 continuously busy logical streams among
+1,700 established streams, including the native encrypted record path.
+The test verifies payload bytes, short request responses and control-probe
+latency. It does not simulate physical WAN RTT, packet loss or ISP capacity.
+Live Analytics reports shared carrier probe loss, not IP packet loss.

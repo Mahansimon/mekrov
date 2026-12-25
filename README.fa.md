@@ -13,19 +13,19 @@
 </div>
 
 ```bash
-curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https://github.com/Mahansimon/mekrov/releases/download/v0.2.0/Mekrov-0.2.0.sh -o mekrov.sh && echo '56de5da45f2cf008f6258008c835aa86112d925b01e05be179b8441e6575776f  mekrov.sh' | sha256sum -c - && sudo bash mekrov.sh
+curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https://github.com/Mahansimon/mekrov/releases/download/v0.2.1/Mekrov-0.2.1.sh -o mekrov.sh && echo 'df3f859d2e46c96088860da60e110394df4be9f2cc36179cb90eaba534bd5a41  mekrov.sh' | sha256sum -c - && sudo bash mekrov.sh
 ```
 
 <div dir="rtl">
 
 ## نصب آفلاین
 
-[فایل نصب تک‌فایلی](https://github.com/Mahansimon/mekrov/releases/download/v0.2.0/Mekrov-0.2.0.sh) را دانلود و به سرور منتقل کنید. به اینترنت نیازی نیست:
+[فایل نصب تک‌فایلی](https://github.com/Mahansimon/mekrov/releases/download/v0.2.1/Mekrov-0.2.1.sh) را دانلود و به سرور منتقل کنید. به اینترنت نیازی نیست:
 
 </div>
 
 ```bash
-sudo bash Mekrov-0.2.0.sh
+sudo bash Mekrov-0.2.1.sh
 ```
 
 <div dir="rtl">

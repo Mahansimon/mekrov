@@ -22,7 +22,7 @@ func newFairPacer(mbps int) *fairPacer {
 	return &fairPacer{turn: make(chan struct{}, 1), bytesPerSecond: int64(mbps) * 1000000 / 8}
 }
 
-const fairChunk = 16 * 1024
+const fairChunk = muxFramePayload
 
 func (p *fairPacer) wait(ctx context.Context, n int) error {
 	if p == nil || n <= 0 {

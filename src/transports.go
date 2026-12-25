@@ -22,6 +22,7 @@ import (
 	"github.com/quic-go/quic-go/http3"
 	kcp "github.com/xtaci/kcp-go/v5"
 	"golang.org/x/net/http2"
+	"golang.org/x/sys/unix"
 )
 
 type Stream interface {
@@ -44,12 +45,29 @@ type yamSession struct {
 	once sync.Once
 }
 
+const muxFramePayload = 16*1024 - 12
+
+// Bound only bytes not yet put on the wire, leaving the kernel's congestion
+// window and receive autotuning intact. Applies to Linux TCP carriers only.
+func tuneCarrierTCP(tc *net.TCPConn) {
+	_ = tc.SetNoDelay(true)
+	if raw, err := tc.SyscallConn(); err == nil {
+		_ = raw.Control(func(fd uintptr) { _ = unix.SetsockoptInt(int(fd), unix.IPPROTO_TCP, unix.TCP_NOTSENT_LOWAT, 64*1024) })
+	}
+}
+
 func yamConfig(c Config) *yamux.Config {
 	cfg := yamux.DefaultConfig()
-	cfg.EnableKeepAlive = true
+	// Engine.probeLoop is the single recovery authority. Upstream's second
+	// keepalive loop independently killed healthy sessions when data queued.
+	cfg.EnableKeepAlive = false
 	cfg.KeepAliveInterval = keepalivePeriod(c)
-	cfg.ConnectionWriteTimeout = 12 * time.Second
-	cfg.StreamOpenTimeout = 5 * time.Second
+	cfg.ConnectionWriteTimeout = 20 * time.Second
+	cfg.StreamOpenTimeout = 12 * time.Second
+	cfg.IsolateStreamOpenTimeout = true
+	cfg.SendQueueSize = 12
+	cfg.MaxFramePayload = muxFramePayload
+	cfg.PriorityControl = true
 	cfg.StreamCloseTimeout = 15 * time.Second
 	cfg.AcceptBacklog = min(1024, max(128, c.MaxStreams+64))
 	cfg.MaxStreamWindowSize = 512 * 1024
@@ -74,7 +92,9 @@ func wrapYam(conn net.Conn, server bool, configs ...Config) (Session, error) {
 	}
 	return &yamSession{Session: s, conn: conn, done: make(chan struct{})}, nil
 }
-func (y *yamSession) Open(ctx context.Context) (Stream, error) { return y.Session.OpenStream() }
+func (y *yamSession) Open(ctx context.Context) (Stream, error) {
+	return y.Session.OpenStreamWithContext(ctx)
+}
 func (y *yamSession) Accept(ctx context.Context) (Stream, error) {
 	return y.Session.AcceptStreamWithContext(ctx)
 }
@@ -163,7 +183,7 @@ func (a *tcpAcceptor) pump() {
 					tuneKCP(kc)
 				}
 				if tc, ok := c.(*net.TCPConn); ok {
-					tc.SetNoDelay(true)
+					tuneCarrierTCP(tc)
 					tc.SetKeepAlive(true)
 					if a.noiseCfg != nil {
 						_ = tc.SetKeepAlivePeriod(keepalivePeriod(*a.noiseCfg))
@@ -766,7 +786,7 @@ func dialTransport(ctx context.Context, c Config, ep Endpoint) (session Session,
 				return nil, e
 			}
 			if tc, ok := raw.(*net.TCPConn); ok {
-				tc.SetNoDelay(true)
+				tuneCarrierTCP(tc)
 			}
 		}
 		if ep.Transport == "mekrov-tcp" && c.NoisePublic != "" {

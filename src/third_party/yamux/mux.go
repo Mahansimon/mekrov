@@ -13,6 +13,18 @@ type Config struct {
 	// waiting an accept.
 	AcceptBacklog int
 
+	// SendQueueSize limits pending serialized frames (zero preserves 64).
+	// PriorityControl gives independent pings and safe flow-credit/ACK
+	// updates a bounded queue. No wire format changes.
+	SendQueueSize   int
+	PriorityControl bool
+	// MaxFramePayload bounds individual data writes for fair scheduling.
+	// Zero preserves the upstream window-based behavior.
+	MaxFramePayload uint32
+	// IsolateStreamOpenTimeout resets the timed-out stream only rather than
+	// dropping the carrier and unrelated existing streams.
+	IsolateStreamOpenTimeout bool
+
 	// EnableKeepalive is used to do a period keep alive
 	// messages using a ping.
 	EnableKeepAlive bool
@@ -74,6 +86,9 @@ func DefaultConfig() *Config {
 
 // VerifyConfig is used to verify the sanity of configuration
 func VerifyConfig(config *Config) error {
+	if config.SendQueueSize < 0 || config.SendQueueSize > 1024 {
+		return fmt.Errorf("send queue size must be 0..1024")
+	}
 	if config.AcceptBacklog <= 0 {
 		return fmt.Errorf("backlog must be positive")
 	}

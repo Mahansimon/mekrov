@@ -249,11 +249,13 @@ func noiseHandshake(raw net.Conn, c Config, server bool) (net.Conn, error) {
 
 type noiseRecord struct {
 	net.Conn
-	tx, rx          *noise.CipherState
-	padding         bool
-	readMu, writeMu sync.Mutex
-	readN, writeN   uint64
-	buf             []byte
+	tx, rx                *noise.CipherState
+	padding               bool
+	readMu, writeMu       sync.Mutex
+	readN, writeN         uint64
+	buf                   []byte
+	writePlain, writeWire []byte
+	readCipher, readPlain []byte
 }
 
 func (n *noiseRecord) Write(p []byte) (int, error) {
@@ -272,7 +274,11 @@ func (n *noiseRecord) Write(p []byte) (int, error) {
 		if size > noiseRecordMax+2 {
 			size = noiseRecordMax + 2
 		}
-		plain := make([]byte, size)
+		// Reuse bounded per-carrier scratch space under the write lock.
+		if cap(n.writePlain) < size {
+			n.writePlain = make([]byte, noiseRecordMax+2)
+		}
+		plain := n.writePlain[:size]
 		binary.BigEndian.PutUint16(plain, uint16(count))
 		copy(plain[2:], p[:count])
 		if size > count+2 {
@@ -282,14 +288,20 @@ func (n *noiseRecord) Write(p []byte) (int, error) {
 		}
 		var h [2]byte
 		binary.BigEndian.PutUint16(h[:], uint16(size+16))
-		b, e := n.tx.Encrypt(nil, h[:], plain)
+		if cap(n.writeWire) < size+18 {
+			n.writeWire = make([]byte, 2, noiseRecordMax+20)
+		}
+		wire := n.writeWire[:2]
+		copy(wire, h[:])
+		b, e := n.tx.Encrypt(wire, h[:], plain)
 		if e != nil {
 			n.Conn.Close()
 			return w, e
 		}
-		if e = writeAll(n.Conn, h[:]); e == nil {
-			e = writeAll(n.Conn, b)
-		}
+		// Prefix and ciphertext are the identical authenticated wire record,
+		// written together rather than as two tiny socket syscalls.
+		n.writeWire = b
+		e = writeAll(n.Conn, b)
 		if e != nil {
 			n.Conn.Close()
 			return w, e
@@ -319,11 +331,17 @@ func (n *noiseRecord) Read(p []byte) (int, error) {
 			n.Conn.Close()
 			return 0, errors.New("invalid encrypted record length")
 		}
-		b := make([]byte, size)
+		if cap(n.readCipher) < size {
+			n.readCipher = make([]byte, noiseRecordMax+18)
+		}
+		b := n.readCipher[:size]
 		if _, e := io.ReadFull(n.Conn, b); e != nil {
 			return 0, e
 		}
-		data, e := n.rx.Decrypt(nil, h[:], b)
+		if cap(n.readPlain) < size-16 {
+			n.readPlain = make([]byte, 0, noiseRecordMax+2)
+		}
+		data, e := n.rx.Decrypt(n.readPlain[:0], h[:], b)
 		if e != nil {
 			n.Conn.Close()
 			return 0, errors.New("record authentication failed")
@@ -337,6 +355,7 @@ func (n *noiseRecord) Read(p []byte) (int, error) {
 		if n.readN%noiseRekeyEvery == 0 {
 			n.rx.Rekey()
 		}
+		n.readPlain = data
 		n.buf = data[2 : 2+count]
 	}
 	count := copy(p, n.buf)

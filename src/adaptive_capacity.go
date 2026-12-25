@@ -42,6 +42,7 @@ type capacityView struct {
 	FDLimit   uint64
 	CPU       float64
 	HostCPU   float64
+	CPUKnown  bool
 }
 
 func capacityMode(c Config) string {
@@ -117,7 +118,7 @@ func (g *adaptiveGate) Snapshot() capacityView {
 	defer g.mu.Unlock()
 	return capacityView{Mode: g.mode, Used: g.used, Limit: g.limit, Budget: g.budget, Reason: g.reason,
 		MemoryMiB: g.reading.MemoryAvailable / mib, FDUsed: g.reading.FDUsed, FDLimit: g.reading.FDLimit,
-		CPU: g.reading.ProcessCPU, HostCPU: g.reading.HostCPU}
+		CPU: g.reading.ProcessCPU, HostCPU: g.reading.HostCPU, CPUKnown: g.reading.CPUKnown}
 }
 
 // The budget is deliberately conservative. Available memory and fd headroom

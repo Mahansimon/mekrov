@@ -13,13 +13,13 @@
 Linux x86_64 · systemd · run on both servers:
 
 ```bash
-curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https://github.com/Mahansimon/mekrov/releases/download/v0.2.0/Mekrov-0.2.0.sh -o mekrov.sh && echo '56de5da45f2cf008f6258008c835aa86112d925b01e05be179b8441e6575776f  mekrov.sh' | sha256sum -c - && sudo bash mekrov.sh
+curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https://github.com/Mahansimon/mekrov/releases/download/v0.2.1/Mekrov-0.2.1.sh -o mekrov.sh && echo 'df3f859d2e46c96088860da60e110394df4be9f2cc36179cb90eaba534bd5a41  mekrov.sh' | sha256sum -c - && sudo bash mekrov.sh
 ```
 
-**Offline:** download [Mekrov-0.2.0.sh](https://github.com/Mahansimon/mekrov/releases/download/v0.2.0/Mekrov-0.2.0.sh), upload the single file and run:
+**Offline:** download [Mekrov-0.2.1.sh](https://github.com/Mahansimon/mekrov/releases/download/v0.2.1/Mekrov-0.2.1.sh), upload the single file and run:
 
 ```bash
-sudo bash Mekrov-0.2.0.sh
+sudo bash Mekrov-0.2.1.sh
 ```
 
 To open Mekrov again: `sudo mekrov`.

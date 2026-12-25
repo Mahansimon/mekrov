@@ -47,6 +47,8 @@ type analyticsPoint struct {
 	Limit     *int     `json:"data_slot_limit,omitempty"`
 	RTT       *float64 `json:"rtt_ms,omitempty"`
 	Loss      *float64 `json:"sampled_probe_loss_pct,omitempty"`
+	CPU       *float64 `json:"engine_cpu_pct,omitempty"`
+	MemoryMiB *uint64  `json:"available_memory_mib,omitempty"`
 	Rejects   uint64   `json:"capacity_rejects,omitempty"`
 	Drops     uint64   `json:"udp_drops,omitempty"`
 	LastIssue string   `json:"issue_category,omitempty"`
@@ -107,6 +109,12 @@ func analyticsFromStats(s Stats, at time.Time) analyticsPoint {
 		At: at.UnixMilli(), State: normAnalyticsState(nativeConnectionView(s).state),
 		API: true, Uptime: s.Uptime, UpBytes: s.Upload, DownBytes: s.Download,
 		Rejects: s.CapacityRejected, Drops: s.Drops,
+	}
+	if s.CapacityCPUKnown && validMetric(s.CapacityCPU) {
+		p.CPU = pointer(s.CapacityCPU)
+	}
+	if s.CapacityMemoryMiB > 0 {
+		p.MemoryMiB = pointer(s.CapacityMemoryMiB)
 	}
 	// Stats.Connections is specifically the active TCP bridge count.
 	// Data slots are a separate measure of admission, including pending flows.
@@ -480,7 +488,7 @@ func analyticsLiveRender(name string, pts []analyticsPoint) {
 	text("  ↑ "+analyticsFmt(p.UpRate, "Mb/s"), "ice")
 	text("  "+analyticsSpark(ups), "green")
 	heading("HEALTH")
-	fmt.Println("  RTT " + analyticsFmt(p.RTT, "ms") + " · loss " + analyticsFmt(p.Loss, "%"))
+	fmt.Println("  RTT " + analyticsFmt(p.RTT, "ms") + " · probe loss " + analyticsFmt(p.Loss, "%"))
 	text("  "+analyticsSpark(rtts), "blue")
 	if p.Sessions != nil {
 		fmt.Printf("  TCP sessions: %d\n", *p.Sessions)
@@ -494,6 +502,13 @@ func analyticsLiveRender(name string, pts []analyticsPoint) {
 	}
 	if p.API {
 		fmt.Printf("  Rejects %d · UDP drops %d\n", p.Rejects, p.Drops)
+	}
+	if p.CPU != nil || p.MemoryMiB != nil {
+		mem := "—"
+		if p.MemoryMiB != nil {
+			mem = fmt.Sprintf("%d MiB", *p.MemoryMiB)
+		}
+		fmt.Println("  Engine CPU " + analyticsFmt(p.CPU, "%") + " · Free RAM " + mem)
 	}
 	if p.LastIssue != "" && p.IssueAt != 0 {
 		text("  Last issue: "+p.LastIssue, "gold")

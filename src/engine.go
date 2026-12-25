@@ -51,6 +51,7 @@ type Stats struct {
 	CapacityFDUsed    uint64       `json:"capacity_fd_used,omitempty"`
 	CapacityFDLimit   uint64       `json:"capacity_fd_limit,omitempty"`
 	CapacityCPU       float64      `json:"capacity_cpu_pct,omitempty"`
+	CapacityCPUKnown  bool         `json:"capacity_cpu_known,omitempty"`
 	FairRateMbps      int          `json:"fair_rate_mbps,omitempty"`
 	RecoveryPreserved uint64       `json:"recovery_preserved,omitempty"`
 	Total             uint64       `json:"total_connections"`
@@ -494,16 +495,19 @@ func (e *Engine) probeLoop(ctx context.Context, l *link) {
 			// do not reset every active stream solely due to a delayed probe.
 			if e.recentInbound(l) && ctx.Err() == nil {
 				e.recoveryPreserved.Add(1)
-				e.recordError(l.ep.Transport, "Application health probe delayed; authenticated inbound traffic is active, keeping peer connected")
+				e.recordError(l.ep.Transport, "Health probe delayed; authenticated inbound traffic is active, keeping peer connected")
 				fail = 0
 			} else {
 				// A congested or older peer can reject application probe streams while
 				// the authenticated multiplexed connection itself remains healthy.
 				// Native yamux control frames are not subject to stream admission.
 				if y, ok := l.s.(*yamSession); ok && ctx.Err() == nil {
-					if _, muxErr := y.Session.Ping(); muxErr == nil {
+					recheck, stop := context.WithTimeout(ctx, max(5*time.Second, 2*healthTimeout(e.c)))
+					_, muxErr := y.Session.PingContext(recheck)
+					stop()
+					if muxErr == nil {
 						e.recoveryPreserved.Add(1)
-						e.recordError(l.ep.Transport, "Application health probe delayed; authenticated mux control responded, keeping peer connected")
+						e.recordError(l.ep.Transport, "Health probe delayed; authenticated mux control responded, keeping peer connected")
 						fail = 0
 						continue
 					} else {
@@ -551,6 +555,12 @@ func (e *Engine) recentInbound(l *link) bool {
 func (e *Engine) ping(ctx context.Context, l *link) error {
 	ctx, cancel := context.WithTimeout(ctx, healthTimeout(e.c))
 	defer cancel()
+	if y, ok := l.s.(*yamSession); ok {
+		// The authenticated mux ping gets its independent control queue and
+		// needs neither an application stream nor remote data admission.
+		_, err := y.Session.PingContext(ctx)
+		return err
+	}
 	if l.s.Datagrams() {
 		id := l.seq.Add(1)
 		ch := make(chan time.Time, 1)
@@ -794,7 +804,7 @@ func runBridge(parent context.Context, a, b io.ReadWriteCloser, aToB, bToA bridg
 	var lastProgress atomic.Int64
 	touch := func() { lastProgress.Store(time.Since(started).Nanoseconds()) }
 	copyFn := func(dst, src io.ReadWriteCloser, direction bridgeDirection) {
-		bufSize := 32 * 1024
+		bufSize := 2 * muxFramePayload
 		if direction.pacer != nil {
 			bufSize = fairChunk
 		}
@@ -1299,6 +1309,7 @@ func (e *Engine) Status() Stats {
 	s.CapacityFDUsed = v.FDUsed
 	s.CapacityFDLimit = v.FDLimit
 	s.CapacityCPU = v.CPU
+	s.CapacityCPUKnown = v.CPUKnown
 	s.CapacityRejected = e.capacityRejected.Load()
 	s.FairRateMbps = e.c.FairRateMbps
 	s.RecoveryPreserved = e.recoveryPreserved.Load()

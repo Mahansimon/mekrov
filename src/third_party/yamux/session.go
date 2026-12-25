@@ -65,7 +65,9 @@ type Session struct {
 
 	// sendCh is used to mark a stream as ready to send,
 	// or to send a header out directly.
-	sendCh chan *sendReady
+	sendCh        chan *sendReady
+	controlCh     chan *sendReady
+	interactiveCh chan *sendReady
 
 	// recvDoneCh is closed when recv() exits to avoid a race
 	// between stream registration and stream shutdown
@@ -96,6 +98,10 @@ func newSession(config *Config, conn io.ReadWriteCloser, client bool) *Session {
 		logger = log.New(config.LogOutput, "", log.LstdFlags)
 	}
 
+	queueSize := config.SendQueueSize
+	if queueSize == 0 {
+		queueSize = 64
+	}
 	s := &Session{
 		config:     config,
 		logger:     logger,
@@ -106,10 +112,14 @@ func newSession(config *Config, conn io.ReadWriteCloser, client bool) *Session {
 		inflight:   make(map[uint32]struct{}),
 		synCh:      make(chan struct{}, config.AcceptBacklog),
 		acceptCh:   make(chan *Stream, config.AcceptBacklog),
-		sendCh:     make(chan *sendReady, 64),
+		sendCh:     make(chan *sendReady, queueSize),
 		recvDoneCh: make(chan struct{}),
 		sendDoneCh: make(chan struct{}),
 		shutdownCh: make(chan struct{}),
+	}
+	if config.PriorityControl {
+		s.controlCh = make(chan *sendReady, 32)
+		s.interactiveCh = make(chan *sendReady, 16)
 	}
 	if client {
 		s.nextStreamID = 1
@@ -159,6 +169,11 @@ func (s *Session) Open() (net.Conn, error) {
 
 // OpenStream is used to create a new stream
 func (s *Session) OpenStream() (*Stream, error) {
+	return s.OpenStreamWithContext(context.Background())
+}
+
+// OpenStreamWithContext bounds backlog admission and the SYN write.
+func (s *Session) OpenStreamWithContext(ctx context.Context) (*Stream, error) {
 	if s.IsClosed() {
 		return nil, ErrSessionShutdown
 	}
@@ -169,6 +184,8 @@ func (s *Session) OpenStream() (*Stream, error) {
 	// Block if we have too many inflight SYNs
 	select {
 	case s.synCh <- struct{}{}:
+	case <-ctx.Done():
+		return nil, ctx.Err()
 	case <-s.shutdownCh:
 		return nil, ErrSessionShutdown
 	}
@@ -177,6 +194,7 @@ GET_ID:
 	// Get an ID, and check for stream exhaustion
 	id := atomic.LoadUint32(&s.nextStreamID)
 	if id >= math.MaxUint32-1 {
+		<-s.synCh
 		return nil, ErrStreamsExhausted
 	}
 	if !atomic.CompareAndSwapUint32(&s.nextStreamID, id, id+2) {
@@ -195,12 +213,10 @@ GET_ID:
 	}
 
 	// Send the window update to create
-	if err := stream.sendWindowUpdate(); err != nil {
-		select {
-		case <-s.synCh:
-		default:
-			s.logger.Printf("[ERR] yamux: aborted stream open without inflight syn semaphore")
-		}
+	if err := stream.sendWindowUpdateContext(ctx); err != nil {
+		// The SYN may already be queued. Reset only this stream, returning
+		// its inflight credit and removing all local bookkeeping.
+		_ = stream.Reset()
 		return nil, err
 	}
 	return stream, nil
@@ -223,7 +239,11 @@ func (s *Session) setOpenTimeout(stream *Stream) {
 		// Timeout reached while waiting for ACK.
 		// Close the session to force connection re-establishment.
 		s.logger.Printf("[ERR] yamux: aborted stream open (destination=%s): %v", s.RemoteAddr().String(), ErrTimeout.err)
-		s.Close()
+		if s.config.IsolateStreamOpenTimeout {
+			_ = stream.Reset()
+		} else {
+			s.Close()
+		}
 	}
 }
 
@@ -254,16 +274,30 @@ func (s *Session) AcceptStream() (*Stream, error) {
 // AcceptStream is used to block until the next available stream
 // is ready to be accepted.
 func (s *Session) AcceptStreamWithContext(ctx context.Context) (*Stream, error) {
-	select {
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	case stream := <-s.acceptCh:
-		if err := stream.sendWindowUpdate(); err != nil {
-			return nil, err
+	for {
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case stream := <-s.acceptCh:
+			if err := stream.sendWindowUpdateContext(ctx); err != nil {
+				if !s.config.IsolateStreamOpenTimeout {
+					return nil, err
+				}
+				_ = stream.Reset()
+				if ctx.Err() != nil {
+					return nil, ctx.Err()
+				}
+				select {
+				case <-s.shutdownCh:
+					return nil, s.shutdownErr
+				default:
+				}
+				continue
+			}
+			return stream, nil
+		case <-s.shutdownCh:
+			return nil, s.shutdownErr
 		}
-		return stream, nil
-	case <-s.shutdownCh:
-		return nil, s.shutdownErr
 	}
 }
 
@@ -325,38 +359,40 @@ func (s *Session) goAway(reason uint32) header {
 
 // Ping is used to measure the RTT response time
 func (s *Session) Ping() (time.Duration, error) {
-	// Get a channel for the ping
-	ch := make(chan struct{})
+	ctx, cancel := context.WithTimeout(context.Background(), 2*s.config.ConnectionWriteTimeout)
+	defer cancel()
+	return s.PingContext(ctx)
+}
 
-	// Get a new ping id, mark as pending
+// PingContext measures queueing plus actual response latency and always frees
+// the ping ID, including a cancelled send. Native frames do not consume data slots.
+func (s *Session) PingContext(ctx context.Context) (time.Duration, error) {
+	ch := make(chan struct{})
 	s.pingLock.Lock()
 	id := s.pingID
 	s.pingID++
 	s.pings[id] = ch
 	s.pingLock.Unlock()
-
-	// Send the ping request
+	defer func() { s.pingLock.Lock(); delete(s.pings, id); s.pingLock.Unlock() }()
 	hdr := header(make([]byte, headerSize))
 	hdr.encode(typePing, flagSYN, 0, id)
-	if err := s.waitForSend(hdr, nil); err != nil {
+	start := time.Now()
+	if err := s.waitForSendErrContext(ctx, hdr, nil, make(chan error, 1)); err != nil {
 		return 0, err
 	}
-
-	// Wait for a response
-	start := time.Now()
+	// Preserve the upstream response-time bound even if context permits more.
+	timer := time.NewTimer(s.config.ConnectionWriteTimeout)
+	defer timer.Stop()
 	select {
 	case <-ch:
-	case <-time.After(s.config.ConnectionWriteTimeout):
-		s.pingLock.Lock()
-		delete(s.pings, id) // Ignore it if a response comes later.
-		s.pingLock.Unlock()
+		return time.Since(start), nil
+	case <-timer.C:
 		return 0, ErrTimeout
+	case <-ctx.Done():
+		return 0, ctx.Err()
 	case <-s.shutdownCh:
 		return 0, ErrSessionShutdown
 	}
-
-	// Compute the RTT
-	return time.Since(start), nil
 }
 
 // keepalive is a long running goroutine that periodically does
@@ -389,6 +425,30 @@ func (s *Session) waitForSend(hdr header, body []byte) error {
 // potential shutdown. Since there's the expectation that sends can happen
 // in a timely manner, we enforce the connection write timeout here.
 func (s *Session) waitForSendErr(hdr header, body []byte, errCh chan error) error {
+	return s.waitForSendErrContext(context.Background(), hdr, body, errCh)
+}
+
+// Only independent control frames may overtake queued data. FIN, RST and SYN
+// retain FIFO ordering so the peer sees each stream's lifecycle correctly.
+func (s *Session) sendQueue(hdr header, bodyLen int) chan *sendReady {
+	if s.controlCh != nil && (hdr.MsgType() == typePing ||
+		(hdr.MsgType() == typeWindowUpdate && (hdr.Flags() == 0 || hdr.Flags() == flagACK))) {
+		return s.controlCh
+	}
+	// A SYN is completed before Open returns; small data frames are
+	// serialized per stream by sendLock, so earlier writes have finished.
+	// Keep them separate from native control frames and from bulk payloads.
+	// FIN takes sendLock before queueing, so prior data writes have finished.
+	// RST follows any queued SYN in this same fast queue and may
+	// intentionally discard queued data after an abort.
+	if s.interactiveCh != nil && (hdr.MsgType() == typeWindowUpdate && (hdr.Flags() == flagSYN || hdr.Flags() == flagRST || hdr.Flags() == flagFIN) ||
+		hdr.MsgType() == typeData && hdr.Flags() == 0 && bodyLen > 0 && bodyLen <= 1024) {
+		return s.interactiveCh
+	}
+	return s.sendCh
+}
+
+func (s *Session) waitForSendErrContext(ctx context.Context, hdr header, body []byte, errCh chan error) error {
 	t := timerPool.Get()
 	timer := t.(*time.Timer)
 	timer.Reset(s.config.ConnectionWriteTimeout)
@@ -403,7 +463,9 @@ func (s *Session) waitForSendErr(hdr header, body []byte, errCh chan error) erro
 
 	ready := &sendReady{Hdr: hdr, Body: body, Err: errCh}
 	select {
-	case s.sendCh <- ready:
+	case s.sendQueue(hdr, len(body)) <- ready:
+	case <-ctx.Done():
+		return ctx.Err()
 	case <-s.shutdownCh:
 		return ErrSessionShutdown
 	case <-timer.C:
@@ -433,6 +495,9 @@ func (s *Session) waitForSendErr(hdr header, body []byte, errCh chan error) erro
 	select {
 	case err := <-errCh:
 		return err
+	case <-ctx.Done():
+		bodyCopy()
+		return ctx.Err()
 	case <-s.shutdownCh:
 		bodyCopy()
 		return ErrSessionShutdown
@@ -459,7 +524,7 @@ func (s *Session) sendNoWait(hdr header) error {
 	}()
 
 	select {
-	case s.sendCh <- &sendReady{Hdr: hdr}:
+	case s.sendQueue(hdr, 0) <- &sendReady{Hdr: hdr}:
 		return nil
 	case <-s.shutdownCh:
 		return ErrSessionShutdown
@@ -475,55 +540,88 @@ func (s *Session) send() {
 	}
 }
 
-func (s *Session) sendLoop() error {
-	defer close(s.sendDoneCh)
-	var bodyBuf bytes.Buffer
-	for {
-		bodyBuf.Reset()
-
+func (s *Session) nextReady(priorityRun *int) *sendReady {
+	// Even a flood of valid short frames cannot starve the bulk queue.
+	if *priorityRun >= 8 {
 		select {
 		case ready := <-s.sendCh:
-			// Send a header if ready
-			if ready.Hdr != nil {
-				_, err := s.conn.Write(ready.Hdr)
-				if err != nil {
-					s.logger.Printf("[ERR] yamux: Failed to write header: %v", err)
-					asyncSendErr(ready.Err, err)
-					return err
-				}
-			}
+			*priorityRun = 0
+			return ready
+		default:
+		}
+	}
+	// Independent mux health and window credit always get first chance.
+	select {
+	case ready := <-s.controlCh:
+		*priorityRun++
+		return ready
+	default:
+	}
+	select {
+	case ready := <-s.interactiveCh:
+		*priorityRun++
+		return ready
+	default:
+	}
+	select {
+	case ready := <-s.controlCh:
+		*priorityRun++
+		return ready
+	case ready := <-s.interactiveCh:
+		*priorityRun++
+		return ready
+	case ready := <-s.sendCh:
+		*priorityRun = 0
+		return ready
+	case <-s.shutdownCh:
+		return nil
+	}
+}
 
-			ready.mu.Lock()
-			if ready.Body != nil {
-				// Copy the body into the buffer to avoid
-				// holding a mutex lock during the write.
-				_, err := bodyBuf.Write(ready.Body)
-				if err != nil {
-					ready.Body = nil
-					ready.mu.Unlock()
-					s.logger.Printf("[ERR] yamux: Failed to copy body into buffer: %v", err)
-					asyncSendErr(ready.Err, err)
-					return err
-				}
-				ready.Body = nil
-			}
-			ready.mu.Unlock()
-
-			if bodyBuf.Len() > 0 {
-				// Send data from a body if given
-				_, err := s.conn.Write(bodyBuf.Bytes())
-				if err != nil {
-					s.logger.Printf("[ERR] yamux: Failed to write body: %v", err)
-					asyncSendErr(ready.Err, err)
-					return err
-				}
-			}
-
-			// No error, successful send
-			asyncSendErr(ready.Err, nil)
+func (s *Session) sendLoop() error {
+	defer close(s.sendDoneCh)
+	var frame bytes.Buffer
+	priorityRun := 0
+	for {
+		select {
 		case <-s.shutdownCh:
 			return nil
+		default:
 		}
+		ready := s.nextReady(&priorityRun)
+		if ready == nil {
+			return nil
+		}
+		// One contiguous frame avoids a separate encrypted/TLS record and
+		// syscall for each 12-byte header. Header flags and data wire bytes
+		// are unchanged; copy before allowing timed-out borrowers to reuse memory.
+		frame.Reset()
+		if ready.Hdr != nil {
+			_, _ = frame.Write(ready.Hdr)
+		}
+		ready.mu.Lock()
+		if ready.Body != nil {
+			_, _ = frame.Write(ready.Body)
+			ready.Body = nil
+		}
+		ready.mu.Unlock()
+		if frame.Len() > 0 {
+			payload := frame.Bytes()
+			for len(payload) > 0 {
+				n, err := s.conn.Write(payload)
+				if err != nil {
+					s.logger.Printf("[ERR] yamux: Failed to write frame: %v", err)
+					asyncSendErr(ready.Err, err)
+					return err
+				}
+				if n <= 0 || n > len(payload) {
+					asyncSendErr(ready.Err, io.ErrShortWrite)
+					return io.ErrShortWrite
+				}
+				payload = payload[n:]
+			}
+		}
+		asyncSendErr(ready.Err, nil)
 	}
 }
 
@@ -721,6 +819,7 @@ func (s *Session) incomingStream(id uint32) error {
 func (s *Session) closeStream(id uint32) {
 	s.streamLock.Lock()
 	if _, ok := s.inflight[id]; ok {
+		delete(s.inflight, id)
 		select {
 		case <-s.synCh:
 		default:
@@ -737,13 +836,12 @@ func (s *Session) establishStream(id uint32) {
 	s.streamLock.Lock()
 	if _, ok := s.inflight[id]; ok {
 		delete(s.inflight, id)
-	} else {
-		s.logger.Printf("[ERR] yamux: established stream without inflight SYN (no tracking entry)")
+		select {
+		case <-s.synCh:
+		default:
+			s.logger.Printf("[ERR] yamux: established stream without inflight SYN (didn't have semaphore)")
+		}
 	}
-	select {
-	case <-s.synCh:
-	default:
-		s.logger.Printf("[ERR] yamux: established stream without inflight SYN (didn't have semaphore)")
-	}
+	// A late ACK after a local reset has no pending SYN credit to release.
 	s.streamLock.Unlock()
 }

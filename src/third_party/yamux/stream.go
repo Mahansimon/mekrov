@@ -2,6 +2,7 @@ package yamux
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"io"
 	"sync"
@@ -204,6 +205,9 @@ START:
 
 	// Send up to our send window
 	max = min(window, uint32(len(b)))
+	if limit := s.session.config.MaxFramePayload; limit > 0 {
+		max = min(max, limit)
+	}
 	body = b[:max]
 
 	// Send the header
@@ -212,6 +216,7 @@ START:
 		if errors.Is(err, ErrSessionShutdown) || errors.Is(err, ErrConnectionWriteTimeout) {
 			// Message left in ready queue, header re-use is unsafe.
 			s.sendHdr = header(make([]byte, headerSize))
+			s.sendErr = make(chan error, 1)
 		}
 		return 0, err
 	}
@@ -265,6 +270,9 @@ func (s *Stream) sendFlags() uint16 {
 // sendWindowUpdate potentially sends a window update enabling
 // further writes to take place. Must be invoked with the lock.
 func (s *Stream) sendWindowUpdate() error {
+	return s.sendWindowUpdateContext(context.Background())
+}
+func (s *Stream) sendWindowUpdateContext(ctx context.Context) error {
 	s.controlHdrLock.Lock()
 	defer s.controlHdrLock.Unlock()
 
@@ -292,11 +300,11 @@ func (s *Stream) sendWindowUpdate() error {
 
 	// Send the header
 	s.controlHdr.encode(typeWindowUpdate, flags, s.id, delta)
-	if err := s.session.waitForSendErr(s.controlHdr, nil, s.controlErr); err != nil {
-		if errors.Is(err, ErrSessionShutdown) || errors.Is(err, ErrConnectionWriteTimeout) {
-			// Message left in ready queue, header re-use is unsafe.
-			s.controlHdr = header(make([]byte, headerSize))
-		}
+	if err := s.session.waitForSendErrContext(ctx, s.controlHdr, nil, s.controlErr); err != nil {
+		// Any cancelled wait may leave a ready frame; never reuse its header or
+		// result channel for the next operation.
+		s.controlHdr = header(make([]byte, headerSize))
+		s.controlErr = make(chan error, 1)
 		return err
 	}
 	return nil
@@ -304,6 +312,12 @@ func (s *Stream) sendWindowUpdate() error {
 
 // sendClose is used to send a FIN
 func (s *Stream) sendClose() error {
+	if s.session.config.PriorityControl {
+		// With the fast control queue enabled, serialize FIN after every
+		// already-started write (including a small interactive frame).
+		s.sendLock.Lock()
+		defer s.sendLock.Unlock()
+	}
 	s.controlHdrLock.Lock()
 	defer s.controlHdrLock.Unlock()
 
@@ -314,6 +328,7 @@ func (s *Stream) sendClose() error {
 		if errors.Is(err, ErrSessionShutdown) || errors.Is(err, ErrConnectionWriteTimeout) {
 			// Message left in ready queue, header re-use is unsafe.
 			s.controlHdr = header(make([]byte, headerSize))
+			s.controlErr = make(chan error, 1)
 		}
 		return err
 	}
@@ -381,8 +396,9 @@ SEND_CLOSE:
 	}
 
 	s.stateLock.Unlock()
-	s.sendClose()
+	// Wake a write blocked on flow credit before sendClose takes sendLock.
 	s.notifyWaiting()
+	s.sendClose()
 	if closeStream {
 		s.session.closeStream(s.id)
 	}
