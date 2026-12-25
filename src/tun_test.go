@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"io"
 	"net/netip"
+	"reflect"
 	"sync"
 	"testing"
 	"time"
@@ -112,5 +113,62 @@ func TestPrivateOverlayPacketEngine(t *testing.T) {
 	}
 	if a.drops.Load() != 1 {
 		t.Fatal("invalid packet not counted")
+	}
+}
+
+func TestTUNPeerRoutesAndMTUPair(t *testing.T) {
+	c, e := newServer("route-test", "127.0.0.1", "reverse", "tun", "stability", "mekrov-tcp", 8443, 1, 1)
+	if e != nil {
+		t.Fatal(e)
+	}
+	c.TunnelMTU = 1280
+	if e = c.Validate(); e != nil {
+		t.Fatal(e)
+	}
+	link, e := makePair(c)
+	if e != nil {
+		t.Fatal(e)
+	}
+	other, e := parsePair(link)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if effectiveTUNMTU(other) != 1280 || other.Peer4 != c.Overlay4 || other.Peer6 != c.Overlay6 {
+		t.Fatal("MTU or peer pairing lost")
+	}
+	cmds := tunnelDeviceCommands(c, "testtun")
+	if len(cmds) != 5 || !reflect.DeepEqual(cmds[2], []string{"ip", "-4", "route", "add", "10.77.0.2/32", "dev", "testtun", "src", "10.77.0.1"}) || !reflect.DeepEqual(cmds[4], []string{"ip", "-6", "route", "add", "fd77:4d45:4b52::2/128", "dev", "testtun", "src", "fd77:4d45:4b52::1"}) {
+		t.Fatalf("incorrect peer routes: %#v", cmds)
+	}
+	if cmds[3][len(cmds[3])-1] != "nodad" {
+		t.Fatal("private IPv6 DAD not disabled")
+	}
+	b := make([]byte, 1280)
+	copy(b, ipv4Packet("10.77.0.1", "10.77.0.2"))
+	binary.BigEndian.PutUint16(b[2:4], uint16(len(b)))
+	engine, e := NewEngine(c)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer engine.Close()
+	if !engine.allowPacket(b, false) {
+		t.Fatal("valid MTU packet rejected")
+	}
+	b = append(b, 0)
+	binary.BigEndian.PutUint16(b[2:4], uint16(len(b)))
+	if engine.allowPacket(b, false) {
+		t.Fatal("oversize packet accepted")
+	}
+	c.TunnelMTU = 1279
+	if c.Validate() == nil {
+		t.Fatal("invalid IPv6 MTU accepted")
+	}
+	c.TunnelMTU = 1501
+	if c.Validate() == nil {
+		t.Fatal("unsupported MTU accepted")
+	}
+	c.TunnelMTU = 0
+	if effectiveTUNMTU(c) != 1400 || c.Validate() != nil {
+		t.Fatal("legacy MTU default changed")
 	}
 }

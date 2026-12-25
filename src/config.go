@@ -26,7 +26,7 @@ import (
 	"time"
 )
 
-const version = "0.2.0-rc1"
+const version = "0.2.0-rc2"
 const maxStreams = 512
 
 var knownTransports = []string{"mekrov-tcp", "tcp-tls", "wss", "h2", "h3", "quic", "quic-datagram", "kcp", "kcp-lite", "dtls"}
@@ -37,31 +37,39 @@ type Endpoint struct {
 	Address   string `json:"address"`
 }
 type Config struct {
-	Name           string     `json:"name"`
-	Role           string     `json:"role"`
-	Direction      string     `json:"direction"`
-	Mode           string     `json:"mode"`
-	Profile        string     `json:"profile"`
-	Host           string     `json:"host"`
-	Endpoints      []Endpoint `json:"endpoints"`
-	ListenHost     string     `json:"listenHost,omitempty"`
-	PublishHost    string     `json:"publishHost,omitempty"`
-	ServicePort    int        `json:"servicePort"`
-	TargetHost     string     `json:"targetHost"`
-	TargetPort     int        `json:"targetPort"`
-	Token          string     `json:"token"`
-	CertPEM        string     `json:"certPEM"`
-	KeyPEM         string     `json:"keyPEM,omitempty"`
-	MaxStreams     int        `json:"maxStreams"`
-	PrivacyPadding bool       `json:"privacyPadding"`
-	NoisePublic    string     `json:"noisePublic,omitempty"`
-	NoisePrivate   string     `json:"noisePrivate,omitempty"`
-	Overlay4       string     `json:"overlay4,omitempty"`
-	Peer4          string     `json:"peer4,omitempty"`
-	Overlay6       string     `json:"overlay6,omitempty"`
-	Peer6          string     `json:"peer6,omitempty"`
-	TUNForward     string     `json:"tunForward,omitempty"`
-	TUNRelayPort   int        `json:"tunRelayPort,omitempty"`
+	Name              string     `json:"name"`
+	Role              string     `json:"role"`
+	Direction         string     `json:"direction"`
+	Mode              string     `json:"mode"`
+	Profile           string     `json:"profile"`
+	Host              string     `json:"host"`
+	Endpoints         []Endpoint `json:"endpoints"`
+	ListenHost        string     `json:"listenHost,omitempty"`
+	PublishHost       string     `json:"publishHost,omitempty"`
+	ServicePort       int        `json:"servicePort"`
+	TargetHost        string     `json:"targetHost"`
+	TargetPort        int        `json:"targetPort"`
+	Token             string     `json:"token"`
+	CertPEM           string     `json:"certPEM"`
+	KeyPEM            string     `json:"keyPEM,omitempty"`
+	MaxStreams        int        `json:"maxStreams"`
+	ConnectTimeoutSec int        `json:"connectTimeoutSec,omitempty"`
+	HealthIntervalSec int        `json:"healthIntervalSec,omitempty"`
+	HealthTimeoutSec  int        `json:"healthTimeoutSec,omitempty"`
+	KeepaliveSec      int        `json:"keepaliveSec,omitempty"`
+	PrivacyPadding    bool       `json:"privacyPadding"`
+	NoisePublic       string     `json:"noisePublic,omitempty"`
+	NoiseCipher       string     `json:"noiseCipher,omitempty"`
+	NoiseOverWeb      bool       `json:"noiseOverWeb,omitempty"`
+	TLSHybridOnly     bool       `json:"tlsHybridOnly,omitempty"`
+	NoisePrivate      string     `json:"noisePrivate,omitempty"`
+	Overlay4          string     `json:"overlay4,omitempty"`
+	Peer4             string     `json:"peer4,omitempty"`
+	Overlay6          string     `json:"overlay6,omitempty"`
+	Peer6             string     `json:"peer6,omitempty"`
+	TUNForward        string     `json:"tunForward,omitempty"`
+	TUNRelayPort      int        `json:"tunRelayPort,omitempty"`
+	TunnelMTU         int        `json:"tunMTU,omitempty"`
 }
 type Pair struct {
 	V              int        `json:"v"`
@@ -77,12 +85,16 @@ type Pair struct {
 	CertPEM        string     `json:"certPEM"`
 	PrivacyPadding bool       `json:"privacyPadding"`
 	NoisePublic    string     `json:"noisePublic,omitempty"`
+	NoiseCipher    string     `json:"noiseCipher,omitempty"`
+	NoiseOverWeb   bool       `json:"noiseOverWeb,omitempty"`
+	TLSHybridOnly  bool       `json:"tlsHybridOnly,omitempty"`
 	Overlay4       string     `json:"overlay4,omitempty"`
 	Peer4          string     `json:"peer4,omitempty"`
 	Overlay6       string     `json:"overlay6,omitempty"`
 	Peer6          string     `json:"peer6,omitempty"`
 	TUNForward     string     `json:"tunForward,omitempty"`
 	TUNRelayPort   int        `json:"tunRelayPort,omitempty"`
+	TunnelMTU      int        `json:"tunMTU,omitempty"`
 }
 
 func validPort(n int) bool { return n > 0 && n <= 65535 }
@@ -164,6 +176,12 @@ func (c Config) Validate() error {
 		}
 		seen[ep.Transport] = true
 	}
+	if e := validateRuntimeSettings(c); e != nil {
+		return e
+	}
+	if c.TLSHybridOnly && !hasTLSCarrier(c) {
+		return errors.New("TLS hybrid key exchange requires a TLS carrier")
+	}
 	if c.MaxStreams < 1 || c.MaxStreams > maxStreams {
 		return errors.New("invalid stream limit")
 	}
@@ -236,8 +254,24 @@ func certFor(host string) (string, string, error) {
 	}
 	return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})), string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: key})), nil
 }
+func hasTLSCarrier(c Config) bool {
+	for _, ep := range c.Endpoints {
+		switch ep.Transport {
+		case "tcp-tls", "wss", "h2", "h3", "quic", "quic-datagram", "kcp", "kcp-lite":
+			return true
+		}
+	}
+	return false
+}
+
 func tlsConfig(c Config, server bool, alpn ...string) (*tls.Config, error) {
 	t := &tls.Config{MinVersion: tls.VersionTLS13, NextProtos: alpn}
+	if c.TLSHybridOnly {
+		// The standard TLS implementation provides this hybrid key exchange.
+		// No classical-only fallback on TLS carriers when explicitly selected.
+		// The pinned certificate still uses classical ECDSA authentication.
+		t.CurvePreferences = []tls.CurveID{tls.X25519MLKEM768}
+	}
 	if server {
 		key, e := tls.X509KeyPair([]byte(c.CertPEM), []byte(c.KeyPEM))
 		if e != nil {
@@ -374,7 +408,7 @@ func makePair(c Config) (string, error) {
 	if c.Role != "server" {
 		return "", errors.New("only server can export pair")
 	}
-	p := Pair{V: 1, Name: c.Name, Direction: c.Direction, Mode: c.Mode, Profile: c.Profile, Host: c.Host, Endpoints: c.Endpoints, ServicePort: c.ServicePort, TargetPort: c.TargetPort, Token: c.Token, CertPEM: c.CertPEM, PrivacyPadding: c.PrivacyPadding, NoisePublic: c.NoisePublic, Overlay4: c.Overlay4, Peer4: c.Peer4, Overlay6: c.Overlay6, Peer6: c.Peer6, TUNForward: c.TUNForward, TUNRelayPort: c.TUNRelayPort}
+	p := Pair{V: 1, Name: c.Name, Direction: c.Direction, Mode: c.Mode, Profile: c.Profile, Host: c.Host, Endpoints: c.Endpoints, ServicePort: c.ServicePort, TargetPort: c.TargetPort, Token: c.Token, CertPEM: c.CertPEM, PrivacyPadding: c.PrivacyPadding, NoisePublic: c.NoisePublic, NoiseCipher: c.NoiseCipher, NoiseOverWeb: c.NoiseOverWeb, TLSHybridOnly: c.TLSHybridOnly, Overlay4: c.Overlay4, Peer4: c.Peer4, Overlay6: c.Overlay6, Peer6: c.Peer6, TUNForward: c.TUNForward, TUNRelayPort: c.TUNRelayPort, TunnelMTU: c.TunnelMTU}
 	b, e := json.Marshal(p)
 	if e != nil {
 		return "", e
@@ -409,7 +443,7 @@ func parsePair(link string) (Config, error) {
 	if ip, e := netip.ParseAddr(p.Host); e == nil && ip.Is6() {
 		bind = "::"
 	}
-	c := Config{Name: p.Name, Role: "client", Direction: p.Direction, Mode: p.Mode, Profile: p.Profile, Host: p.Host, Endpoints: p.Endpoints, ListenHost: bind, ServicePort: p.ServicePort, TargetHost: "127.0.0.1", TargetPort: p.TargetPort, Token: p.Token, CertPEM: p.CertPEM, MaxStreams: maxStreams, PrivacyPadding: p.PrivacyPadding, NoisePublic: p.NoisePublic, TUNForward: p.TUNForward, TUNRelayPort: p.TUNRelayPort}
+	c := Config{Name: p.Name, Role: "client", Direction: p.Direction, Mode: p.Mode, Profile: p.Profile, Host: p.Host, Endpoints: p.Endpoints, ListenHost: bind, ServicePort: p.ServicePort, TargetHost: "127.0.0.1", TargetPort: p.TargetPort, Token: p.Token, CertPEM: p.CertPEM, MaxStreams: maxStreams, PrivacyPadding: p.PrivacyPadding, NoisePublic: p.NoisePublic, NoiseCipher: p.NoiseCipher, NoiseOverWeb: p.NoiseOverWeb, TLSHybridOnly: p.TLSHybridOnly, TUNForward: p.TUNForward, TUNRelayPort: p.TUNRelayPort, TunnelMTU: p.TunnelMTU}
 	if c.Mode == "tun" {
 		c.Overlay4, c.Peer4, c.Overlay6, c.Peer6 = p.Peer4, p.Overlay4, p.Peer6, p.Overlay6
 	}

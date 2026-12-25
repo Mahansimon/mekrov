@@ -1,4 +1,4 @@
-../payload/mekrov: go1.27.5
+../release/payload/mekrov: go1.27.5
 	path	mekrov.local/engine
 	mod	mekrov.local/engine	(devel)	
 	dep	github.com/coder/websocket	v1.8.17	h1:nA5x7JVYEZI8GU0EG97skw9fhLA7pmsODOSM8En1JdU=

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"golang.org/x/sys/unix"
 	"io"
+	"log"
 	"net"
 	"net/netip"
 	"os"
@@ -17,6 +18,13 @@ import (
 const tunMTU = 1400
 const opTUN byte = 5
 
+func effectiveTUNMTU(c Config) int {
+	if c.TunnelMTU == 0 {
+		return tunMTU
+	}
+	return c.TunnelMTU
+}
+
 func overlayFor(role string) (local4, peer4, local6, peer6 string) {
 	if role == "server" {
 		return "10.77.0.1/30", "10.77.0.2/30", "fd77:4d45:4b52::1/126", "fd77:4d45:4b52::2/126"
@@ -24,6 +32,9 @@ func overlayFor(role string) (local4, peer4, local6, peer6 string) {
 	return "10.77.0.2/30", "10.77.0.1/30", "fd77:4d45:4b52::2/126", "fd77:4d45:4b52::1/126"
 }
 func validOverlay(c Config) error {
+	if mtu := effectiveTUNMTU(c); mtu < 1280 || mtu > 1500 {
+		return errors.New("TUN MTU must be between 1280 and 1500 (IPv6 requires 1280)")
+	}
 	for i, v := range [][2]string{{c.Overlay4, c.Peer4}, {c.Overlay6, c.Peer6}} {
 		a, e := netip.ParsePrefix(v[0])
 		if e != nil {
@@ -40,8 +51,8 @@ func validOverlay(c Config) error {
 	return nil
 }
 func parsedAddr(s string) netip.Addr { p, _ := netip.ParsePrefix(s); return p.Addr() }
-func packetAllowed(b []byte, src4, dst4, src6, dst6 netip.Addr) bool {
-	if len(b) < 20 || len(b) > tunMTU {
+func packetAllowed(b []byte, src4, dst4, src6, dst6 netip.Addr, mtu int) bool {
+	if len(b) < 20 || len(b) > mtu {
 		return false
 	}
 	switch b[0] >> 4 {
@@ -69,7 +80,7 @@ func (e *Engine) allowPacket(b []byte, incoming bool) bool {
 		s4, d4 = d4, s4
 		s6, d6 = d6, s6
 	}
-	return packetAllowed(b, s4, d4, s6, d6)
+	return packetAllowed(b, s4, d4, s6, d6, effectiveTUNMTU(e.c))
 }
 func openTunnelDevice(c Config) (io.ReadWriteCloser, error) {
 	if e := validOverlay(c); e != nil {
@@ -92,7 +103,8 @@ func openTunnelDevice(c Config) (io.ReadWriteCloser, error) {
 			}
 		}
 	}
-	f, e := os.OpenFile("/dev/net/tun", os.O_RDWR, 0)
+	// O_NONBLOCK at open lets the Go poller interrupt pending reads on Close.
+	f, e := os.OpenFile("/dev/net/tun", os.O_RDWR|unix.O_NONBLOCK, 0)
 	if e != nil {
 		return nil, fmt.Errorf("Linux TUN unavailable: %w", e)
 	}
@@ -113,16 +125,34 @@ func openTunnelDevice(c Config) (io.ReadWriteCloser, error) {
 		return nil, e
 	}
 	name = ifr.Name()
-	for _, args := range [][]string{{"ip", "link", "set", "dev", name, "mtu", fmt.Sprint(tunMTU), "up"}, {"ip", "addr", "add", c.Overlay4, "dev", name}, {"ip", "-6", "addr", "add", c.Overlay6, "dev", name}} {
+	for _, args := range tunnelDeviceCommands(c, name) {
 		if _, e = runCmd(args...); e != nil {
 			f.Close()
 			return nil, e
 		}
 	}
+	log.Printf("TUN interface %s ready: IPv4 local=%s peer=%s IPv6 local=%s peer=%s MTU=%d", name, c.Overlay4, c.Peer4, c.Overlay6, c.Peer6, effectiveTUNMTU(c))
 	return f, nil
 }
+
+// Install only two host routes. In particular, never advertise a default route.
+// Explicit preferred source addresses prevent unrelated addresses from being
+// selected for outgoing ping and forwarded sockets. IPv6 duplicate-address
+// detection cannot be carried across this authenticated point-to-point link,
+// which deliberately accepts only peer unicast; use nodad for its private ULA.
+func tunnelDeviceCommands(c Config, name string) [][]string {
+	local4, peer4 := parsedAddr(c.Overlay4).String(), parsedAddr(c.Peer4).String()
+	local6, peer6 := parsedAddr(c.Overlay6).String(), parsedAddr(c.Peer6).String()
+	return [][]string{
+		{"ip", "link", "set", "dev", name, "mtu", fmt.Sprint(effectiveTUNMTU(c)), "up"},
+		{"ip", "-4", "addr", "add", local4 + "/32", "dev", name},
+		{"ip", "-4", "route", "add", peer4 + "/32", "dev", name, "src", local4},
+		{"ip", "-6", "addr", "add", local6 + "/128", "dev", name, "nodad"},
+		{"ip", "-6", "route", "add", peer6 + "/128", "dev", name, "src", local6},
+	}
+}
 func (e *Engine) tunLoop() {
-	b := make([]byte, tunMTU+1)
+	b := make([]byte, effectiveTUNMTU(e.c)+1)
 	var stream Stream
 	var active *link
 	defer func() {
@@ -133,6 +163,9 @@ func (e *Engine) tunLoop() {
 	for {
 		n, err := e.tun.Read(b)
 		if err != nil {
+			if e.ctx.Err() == nil {
+				log.Printf("TUN read failed: %v", err)
+			}
 			return
 		}
 		if !e.allowPacket(b[:n], false) {
@@ -169,12 +202,14 @@ func (e *Engine) tunLoop() {
 			st.SetDeadline(time.Time{})
 			stream = st
 		}
+		stream.SetDeadline(time.Now().Add(5 * time.Second))
 		if err = writePacket(stream, b[:n]); err != nil {
 			stream.Close()
 			stream = nil
 			e.drops.Add(1)
 			continue
 		}
+		stream.SetDeadline(time.Time{})
 		e.up.Add(uint64(n))
 	}
 }

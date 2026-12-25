@@ -18,16 +18,19 @@ import (
 )
 
 type RouteState struct {
-	Transport string    `json:"transport"`
-	Address   string    `json:"address"`
-	Online    bool      `json:"online"`
-	RTT       float64   `json:"rtt_ms"`
-	Jitter    float64   `json:"jitter_ms"`
-	Loss      float64   `json:"probe_loss_pct"`
-	Error     string    `json:"error,omitempty"`
-	Sent      uint64    `json:"sent"`
-	Failed    uint64    `json:"failed"`
-	History   []float64 `json:"history_ms,omitempty"`
+	Transport     string    `json:"transport"`
+	Address       string    `json:"address"`
+	Online        bool      `json:"online"`
+	RTT           float64   `json:"rtt_ms"`
+	Jitter        float64   `json:"jitter_ms"`
+	Loss          float64   `json:"probe_loss_pct"`
+	Error         string    `json:"error,omitempty"`
+	Sent          uint64    `json:"sent"`
+	Failed        uint64    `json:"failed"`
+	History       []float64 `json:"history_ms,omitempty"`
+	PeerState     string    `json:"peer_state,omitempty"`
+	LastFailure   string    `json:"last_failure,omitempty"`
+	LastFailureAt string    `json:"last_failure_at,omitempty"`
 }
 type Stats struct {
 	Name            string       `json:"name"`
@@ -47,6 +50,10 @@ type Stats struct {
 	Forced          string       `json:"forced,omitempty"`
 	FailoverHistory []string     `json:"failover_history,omitempty"`
 	Uptime          int64        `json:"uptime_seconds"`
+	PeerState       string       `json:"peer_state,omitempty"`
+	LastFailure     string       `json:"last_failure,omitempty"`
+	LastFailureAt   string       `json:"last_failure_at,omitempty"`
+	LastConnectedAt string       `json:"last_connected_at,omitempty"`
 }
 type link struct {
 	ep           Endpoint
@@ -57,6 +64,7 @@ type link struct {
 	history      []float64
 	sent, failed uint64
 	lastErr      string
+	closeReason  string
 	online       bool
 	pings        map[uint64]chan time.Time
 	seq          atomic.Uint64
@@ -119,6 +127,9 @@ type Engine struct {
 	mu                               sync.Mutex
 	links                            map[string]*link
 	errors                           map[string]string
+	peerEvents                       map[string]peerHistory
+	lastFailure                      peerFailure
+	lastConnected                    time.Time
 	active                           string
 	forced                           string
 	history                          []string
@@ -146,7 +157,7 @@ func NewEngine(c Config) (*Engine, error) {
 		return nil, e
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	return &Engine{c: c, ctx: ctx, cancel: cancel, started: time.Now(), links: map[string]*link{}, errors: map[string]string{}, sem: make(chan struct{}, c.MaxStreams), flows: map[string]*udpFlow{}, lookup: map[udpKey]*udpFlow{}, remote: map[udpKey]*remoteFlow{}}, nil
+	return &Engine{c: c, ctx: ctx, cancel: cancel, started: time.Now(), links: map[string]*link{}, errors: map[string]string{}, peerEvents: map[string]peerHistory{}, sem: make(chan struct{}, c.MaxStreams), flows: map[string]*udpFlow{}, lookup: map[udpKey]*udpFlow{}, remote: map[udpKey]*remoteFlow{}}, nil
 }
 func (e *Engine) listenerSide() bool {
 	return e.c.Mode != "tun" && (e.c.Role == "server" && e.c.Direction == "reverse" || e.c.Role == "client" && e.c.Direction == "direct")
@@ -170,7 +181,7 @@ func (e *Engine) Start() error {
 					e.Close()
 					return fmt.Errorf("%s listener: %w", ep.Transport, err)
 				}
-				log.Printf("route %s unavailable: %v", ep.Transport, err)
+				// recordError above already records a redacted diagnostic.
 				continue
 			}
 			e.acceptors = append(e.acceptors, a)
@@ -226,7 +237,25 @@ func (e *Engine) Start() error {
 	e.startTask(e.expireFlows)
 	return nil
 }
-func (e *Engine) recordError(ep, msg string) { e.mu.Lock(); e.errors[ep] = msg; e.mu.Unlock() }
+func (e *Engine) recordError(ep, msg string) {
+	now := time.Now()
+	msg = cleanPeerError(e.c, msg)
+	e.mu.Lock()
+	e.errors[ep] = msg
+	h := e.peerEvents[ep]
+	h.failure = peerFailure{message: msg, at: now}
+	// Bound repeated connection-retry logs, but never suppress state changes.
+	emit := h.loggedAt.IsZero() || now.Sub(h.loggedAt) >= 10*time.Second
+	if emit {
+		h.loggedAt = now
+	}
+	e.peerEvents[ep] = h
+	e.lastFailure = peerFailure{message: ep + ": " + msg, at: now}
+	e.mu.Unlock()
+	if emit && e.ctx.Err() == nil {
+		log.Printf("Peer route %s: %s", ep, msg)
+	}
+}
 func (e *Engine) Close() {
 	e.closeOnce.Do(func() {
 		e.cancel()
@@ -300,7 +329,7 @@ func (e *Engine) acceptLoop(ep Endpoint, a Acceptor) {
 func (e *Engine) dialLoop(ep Endpoint) {
 	retry := time.Duration(300 * time.Millisecond)
 	for e.ctx.Err() == nil {
-		ctx, cancel := context.WithTimeout(e.ctx, 10*time.Second)
+		ctx, cancel := context.WithTimeout(e.ctx, connectTimeout(e.c))
 		s, err := dialTransport(ctx, e.c, ep)
 		cancel()
 		if err == nil {
@@ -335,11 +364,15 @@ func (e *Engine) serveLink(ep Endpoint, s Session) {
 	old := e.links[ep.Transport]
 	e.links[ep.Transport] = l
 	delete(e.errors, ep.Transport)
+	h := e.peerEvents[ep.Transport]
+	h.connected = true
+	e.peerEvents[ep.Transport] = h
+	e.lastConnected = time.Now()
 	e.mu.Unlock()
 	if old != nil {
 		old.s.Close()
 	}
-	log.Printf("authenticated route %s", ep.Transport)
+	log.Printf("Connected: peer authenticated over %s", ep.Transport)
 	ctx, cancel := context.WithCancel(e.ctx)
 	defer cancel()
 	defer s.Close()
@@ -363,13 +396,26 @@ func (e *Engine) serveLink(ep Endpoint, s Session) {
 	s.Close()
 	l.mu.Lock()
 	l.online = false
+	failure := l.closeReason
 	l.mu.Unlock()
 	e.mu.Lock()
-	if e.links[ep.Transport] == l {
+	current := e.links[ep.Transport] == l
+	if current {
 		delete(e.links, ep.Transport)
-		e.errors[ep.Transport] = "peer disconnected; reconnecting"
 	}
 	e.mu.Unlock()
+	if current {
+		if e.ctx.Err() != nil {
+			log.Printf("Disconnected: %s service stopping", ep.Transport)
+		} else {
+			reason := "peer connection closed; waiting to reconnect"
+			if failure != "" {
+				reason = failure
+			}
+			e.recordError(ep.Transport, reason)
+			log.Printf("Disconnected: %s — %s", ep.Transport, cleanPeerError(e.c, reason))
+		}
+	}
 	wg.Wait()
 }
 func (e *Engine) probeLoop(ctx context.Context, l *link) {
@@ -394,7 +440,7 @@ func (e *Engine) probeLoop(ctx context.Context, l *link) {
 		}
 		if err != nil {
 			l.failed++
-			l.lastErr = err.Error()
+			l.lastErr = cleanPeerError(e.c, err.Error())
 			fail++
 		} else {
 			if l.rtt == 0 {
@@ -408,19 +454,23 @@ func (e *Engine) probeLoop(ctx context.Context, l *link) {
 		}
 		l.mu.Unlock()
 		if fail >= 3 {
-			e.recordError(l.ep.Transport, "three health probes failed")
+			reason := "peer connection closed after three health probes failed: " + cleanPeerError(e.c, err.Error())
+			l.mu.Lock()
+			l.closeReason = reason
+			l.mu.Unlock()
+			e.recordError(l.ep.Transport, reason)
 			l.s.Close()
 			return
 		}
 		select {
 		case <-ctx.Done():
 			return
-		case <-time.After(2 * time.Second):
+		case <-time.After(healthInterval(e.c)):
 		}
 	}
 }
 func (e *Engine) ping(ctx context.Context, l *link) error {
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, healthTimeout(e.c))
 	defer cancel()
 	if l.s.Datagrams() {
 		id := l.seq.Add(1)
@@ -446,7 +496,7 @@ func (e *Engine) ping(ctx context.Context, l *link) error {
 		return err
 	}
 	defer st.Close()
-	st.SetDeadline(time.Now().Add(2 * time.Second))
+	st.SetDeadline(time.Now().Add(healthTimeout(e.c)))
 	if err = writeAll(st, []byte{opPing}); err != nil {
 		return err
 	}
@@ -525,12 +575,18 @@ func (e *Engine) tcpLoop() {
 				defer c.Close()
 				l := e.awaitLink()
 				if l == nil {
+					if e.ctx.Err() == nil {
+						e.recordError("forwarding", "Incoming connection could not be forwarded: no authenticated peer")
+					}
 					return
 				}
 				ctx, cancel := context.WithTimeout(e.ctx, 5*time.Second)
 				defer cancel()
 				s, err := l.s.Open(ctx)
 				if err != nil {
+					if e.ctx.Err() == nil {
+						e.recordError("forwarding", "Cannot open peer stream: "+err.Error())
+					}
 					return
 				}
 				defer s.Close()
@@ -540,6 +596,13 @@ func (e *Engine) tcpLoop() {
 				}
 				var ack [1]byte
 				if _, err = io.ReadFull(s, ack[:]); err != nil || ack[0] != 1 {
+					if e.ctx.Err() == nil {
+						if err != nil {
+							e.recordError("forwarding", "Peer did not confirm backend connection: "+err.Error())
+						} else {
+							e.recordError("forwarding", "Peer rejected backend connection; check target service and port at the other end")
+						}
+					}
 					return
 				}
 				s.SetDeadline(time.Time{})
@@ -635,6 +698,9 @@ func (e *Engine) handleStream(s Stream) {
 		}
 		c, err := net.DialTimeout("tcp", addrFor(e.c.TargetHost, e.c.TargetPort), 5*time.Second)
 		if err != nil {
+			if e.ctx.Err() == nil {
+				e.recordError("backend", "Local target TCP connection failed: "+err.Error())
+			}
 			writeAll(s, []byte{0})
 			return
 		}
@@ -940,23 +1006,31 @@ func (e *Engine) expireFlows() {
 }
 func (e *Engine) Status() Stats {
 	chosen := e.choose()
-	active := ""
-	if chosen != nil {
-		active = chosen.ep.Transport
-	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	active := ""
+	if chosen != nil && e.links[chosen.ep.Transport] == chosen && chosen.state().Online {
+		active = chosen.ep.Transport
+	}
 	s := Stats{Name: e.c.Name, Role: e.c.Role, Direction: e.c.Direction, Mode: e.c.Mode, Profile: e.c.Profile, Active: active, Connections: e.connections.Load(), Total: e.total.Load(), Upload: e.up.Load(), Download: e.down.Load(), Drops: e.drops.Load(), Switches: e.switches.Load(), Uptime: int64(time.Since(e.started).Seconds())}
 	s.Forced = e.forced
 	s.FailoverHistory = append([]string(nil), e.history...)
+	s.PeerState = peerState(active != "", !e.lastConnected.IsZero())
+	s.LastConnectedAt = stateTimestamp(e.lastConnected)
+	s.LastFailure = e.lastFailure.message
+	s.LastFailureAt = stateTimestamp(e.lastFailure.at)
 	for _, ep := range e.c.Endpoints {
+		h := e.peerEvents[ep.Transport]
+		r := RouteState{Transport: ep.Transport, Address: ep.Address, Error: e.errors[ep.Transport]}
 		if l := e.links[ep.Transport]; l != nil {
-			s.Routes = append(s.Routes, l.state())
-		} else {
-			s.Routes = append(s.Routes, RouteState{Transport: ep.Transport, Address: ep.Address, Error: e.errors[ep.Transport]})
+			r = l.state()
 		}
-		if s.LastError == "" {
-			s.LastError = e.errors[ep.Transport]
+		r.PeerState = peerState(r.Online, h.connected)
+		r.LastFailure = h.failure.message
+		r.LastFailureAt = stateTimestamp(h.failure.at)
+		s.Routes = append(s.Routes, r)
+		if s.LastError == "" && r.Error != "" {
+			s.LastError = r.Error
 		}
 	}
 	return s

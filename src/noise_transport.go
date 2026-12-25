@@ -1,4 +1,4 @@
-// Mekrov TCP v2 uses Noise NKpsk0 with X25519, ChaChaPoly and BLAKE2s.
+// Mekrov TCP v2 uses Noise NKpsk0 with X25519, ChaChaPoly or AES256-GCM, and BLAKE2s.
 // Standard cryptographic construction; application records and multiplexing
 // are independent of TLS/HTTP. Privacy padding is optional, not an assurance
 // against traffic analysis or network policy.
@@ -10,6 +10,7 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"github.com/flynn/noise"
 	"io"
 	"net"
@@ -27,8 +28,96 @@ func noiseKeyPair() (string, string, error) {
 	}
 	return base64.RawURLEncoding.EncodeToString(k.Public), base64.RawURLEncoding.EncodeToString(k.Private), nil
 }
+
+// The suite is explicitly paired and authenticated by Noise itself. There is
+// no negotiation or automatic fallback, so an attacker cannot force a weaker
+// or incompatible suite. An omitted cipher preserves the original wire format.
+func noiseCipher(cipher string) (noise.CipherFunc, error) {
+	switch cipher {
+	case "", "chacha20-poly1305":
+		return noise.CipherChaChaPoly, nil
+	case "aes-256-gcm":
+		return noise.CipherAESGCM, nil
+	default:
+		return nil, errors.New("unsupported Noise cipher")
+	}
+}
+
+func noiseCipherLabel(c Config) string {
+	switch c.NoiseCipher {
+	case "", "chacha20-poly1305":
+		return "ChaCha20-Poly1305"
+	case "aes-256-gcm":
+		return "AES-256-GCM"
+	default:
+		return "Unsupported"
+	}
+}
+
+func noiseWebEndpoint(t string) bool { return t == "wss" || t == "h2" || t == "h3" }
+
+// configureNoise is used only on the server. Existing key material is kept
+// when changing the cipher or enabling the inner web layer. A new link must
+// be exported and imported by the peer whenever the selected suite changes.
+func configureNoise(c *Config, cipher string, overWeb bool) error {
+	if c.Role != "server" {
+		return errors.New("Noise settings are selected on the server and shared via pairing")
+	}
+	if _, e := noiseCipher(cipher); e != nil {
+		return e
+	}
+	raw, web := false, false
+	for _, ep := range c.Endpoints {
+		raw = raw || ep.Transport == "mekrov-tcp"
+		web = web || noiseWebEndpoint(ep.Transport)
+	}
+	if overWeb && !web {
+		return errors.New("Noise web layer requires WSS, HTTP/2 or HTTP/3")
+	}
+	if cipher != "" && !raw && !overWeb {
+		return errors.New("Noise cipher requires Mekrov TCP or the Noise web layer")
+	}
+	next := *c
+	if cipher == "chacha20-poly1305" {
+		cipher = "" // original pairing links remain compatible for default
+	}
+	next.NoiseCipher, next.NoiseOverWeb = cipher, overWeb
+	if !raw && !overWeb {
+		next.NoisePublic, next.NoisePrivate = "", ""
+	}
+	if (raw || overWeb) && next.NoisePublic == "" {
+		var e error
+		next.NoisePublic, next.NoisePrivate, e = noiseKeyPair()
+		if e != nil {
+			return e
+		}
+	}
+	if e := checkNoise(next); e != nil {
+		return e
+	}
+	*c = next
+	return nil
+}
+
 func checkNoise(c Config) error {
+	if _, e := noiseCipher(c.NoiseCipher); e != nil {
+		return e
+	}
+	raw, web := false, false
+	for _, ep := range c.Endpoints {
+		raw = raw || ep.Transport == "mekrov-tcp"
+		web = web || noiseWebEndpoint(ep.Transport)
+	}
+	if c.NoiseOverWeb && !web {
+		return errors.New("Noise web layer requires WSS, HTTP/2 or HTTP/3")
+	}
+	if c.NoiseCipher != "" && !raw && !c.NoiseOverWeb {
+		return errors.New("Noise cipher has no applicable endpoint")
+	}
 	if c.NoisePublic == "" && c.NoisePrivate == "" {
+		if c.NoiseCipher != "" || c.NoiseOverWeb {
+			return errors.New("selected Noise options require pairing keys")
+		}
 		return nil
 	} // v0.1.0 backwards compatibility
 	pub, e := base64.RawURLEncoding.DecodeString(c.NoisePublic)
@@ -97,7 +186,11 @@ func noiseHandshake(raw net.Conn, c Config, server bool) (net.Conn, error) {
 	if e != nil {
 		return nil, e
 	}
-	cfg := noise.Config{CipherSuite: noise.NewCipherSuite(noise.DH25519, noise.CipherChaChaPoly, noise.HashBLAKE2s), Pattern: nkPattern(), Initiator: !server, Prologue: []byte("Mekrov-v2"), PresharedKey: psk, PresharedKeyPlacement: 0}
+	cipher, e := noiseCipher(c.NoiseCipher)
+	if e != nil {
+		return nil, e
+	}
+	cfg := noise.Config{CipherSuite: noise.NewCipherSuite(noise.DH25519, cipher, noise.HashBLAKE2s), Pattern: nkPattern(), Initiator: !server, Prologue: []byte("Mekrov-v2"), PresharedKey: psk, PresharedKeyPlacement: 0}
 	if server {
 		priv, e := base64.RawURLEncoding.DecodeString(c.NoisePrivate)
 		if e != nil {
@@ -111,7 +204,7 @@ func noiseHandshake(raw net.Conn, c Config, server bool) (net.Conn, error) {
 	if e != nil {
 		return nil, e
 	}
-	raw.SetDeadline(time.Now().Add(8 * time.Second))
+	raw.SetDeadline(time.Now().Add(handshakeTimeout(c)))
 	var tx, rx *noise.CipherState
 	if server {
 		b, e := noiseRecvHandshake(raw)
@@ -139,11 +232,11 @@ func noiseHandshake(raw net.Conn, c Config, server bool) (net.Conn, error) {
 		}
 		b, e := noiseRecvHandshake(raw)
 		if e != nil {
-			return nil, e
+			return nil, fmt.Errorf("Noise handshake incomplete (verify peer, paired cipher and credentials): %w", e)
 		}
 		_, a, b2, e := hs.ReadMessage(nil, b)
 		if e != nil {
-			return nil, errors.New("Noise server authentication rejected")
+			return nil, errors.New("Noise server authentication rejected (verify the paired cipher and server identity)")
 		}
 		tx, rx = a, b2
 	}

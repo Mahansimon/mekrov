@@ -1,0 +1,18 @@
+Mekrov 0.2.0-rc2 — local verification, not production certification
+
+- Full regression: 31 top-level tests and 31 subtests passed (8.412 s);
+  the sustained test was subsequently run separately and passed.
+- go vet passed; targeted race detector suite passed (7.481 s).
+- 100 concurrent native Mekrov TCP clients completed 60 seconds with
+  993,878,016 authenticated echo bytes verified in each direction locally.
+- Actual official FRP v0.72.1 processes passed TCP, QUIC and KCP transport,
+  each forwarding TCP and UDP; direct peer configuration excludes
+  inherited proxy environment variables.
+- AES-256-GCM and ChaCha20-Poly1305 Noise choices, authentic WSS/H2/H3
+  outer transports, optional inner Noise and X25519+ML-KEM-768 TLS group
+  tested. Incompatible paired cipher and classical-only TLS peer rejected.
+- UI default/visible/hidden pairing input, advanced defaults, safe editing,
+  both TUN addresses and MTU, native PTY (40/60 columns) verified.
+- TUN packet engine and explicit IPv4/IPv6 peer-route construction verified;
+  real Linux TUN device, systemd lifecycle and WAN path still require
+  two-host validation. No real DPI resistance claim is made.

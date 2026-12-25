@@ -130,9 +130,9 @@ func choose(s, def string, allowed ...string) (string, error) {
 		for i, a := range allowed {
 			label, desc := a, ""
 			if a == "reverse" {
-				label, desc = "Reverse", "Iran listens / foreign connects"
+				label, desc = "Reverse", "Server publishes; client is backend"
 			} else if a == "direct" {
-				label, desc = "Direct", "Client publishes / server target"
+				label, desc = "Direct", "Client publishes; server is backend"
 			} else if a == "tcp" || a == "udp" {
 				label = strings.ToUpper(a)
 			}
@@ -404,10 +404,14 @@ func failureEvidence(c Config, reason error) string {
 	return scrubInstallLog(c, msg)
 }
 func install(c Config, ephemeral ...bool) error {
+	return installConfiguration(c, len(ephemeral) > 0 && ephemeral[0], false)
+}
+func installEdited(c Config) error { return installConfiguration(c, false, true) }
+func installConfiguration(c Config, ephemeral, preserveState bool) error {
 	if e := ensureRoot(); e != nil {
 		return e
 	}
-	if e := c.Validate(); e != nil {
+	if e := validateUIConfig(c); e != nil {
 		return e
 	}
 	if c.Mode == "tun" {
@@ -533,8 +537,18 @@ func install(c Config, ephemeral ...bool) error {
 	if !ready {
 		return fail(errors.New("daemon never became ready; see precise service evidence below"))
 	}
-	if len(ephemeral) == 0 || !ephemeral[0] {
-		if e = sys("enable", unit(c.Name)); e != nil {
+	if !ephemeral {
+		if preserveState && exists && !wasEnabled {
+			e = sys("disable", unit(c.Name))
+		} else {
+			e = sys("enable", unit(c.Name))
+		}
+		if e != nil {
+			return fail(e)
+		}
+	}
+	if preserveState && exists && !wasActive {
+		if e = sys("stop", unit(c.Name)); e != nil {
 			return fail(e)
 		}
 	}
@@ -601,11 +615,7 @@ func showStatus(s Stats, embedded ...bool) {
 	} else {
 		title("SMART TUNNELING", "Live measured state · "+s.Name)
 	}
-	if s.Active == "" {
-		text("  ○ WAITING FOR AUTHENTICATED PEER", "gold")
-	} else {
-		text("  ● ACTIVE  "+transLabel(s.Active), "green")
-	}
+	printPeerStatus(s)
 	policy := "AUTO"
 	if s.Forced != "" {
 		policy = "MANUAL / fallback allowed"
@@ -740,12 +750,17 @@ func showGaming(s Stats) {
 	text("  Native datagrams are preferred for gaming UDP.", "dim")
 }
 func selectTunnel() (string, error) {
+	title("SELECT TUNNEL", "Choose a configured instance · q cancels")
 	ns := names()
 	if len(ns) == 0 {
 		return "", errors.New("no configured tunnels")
 	}
 	for i, n := range ns {
-		opt(i+1, "◇", n, "")
+		desc := ""
+		if c, err := loadConfig(confPath(n)); err == nil {
+			desc = c.Role + " · " + c.Direction + " / " + strings.ToUpper(c.Mode)
+		}
+		opt(i+1, "◇", n, desc)
 	}
 	for {
 		v, e := prompt("Select tunnel", "1")
@@ -766,7 +781,7 @@ func transportSelect(mode string) (string, error) {
 	for i, t := range choices[1:] {
 		d := ""
 		if t == "mekrov-tcp" {
-			d = "Noise NKpsk0 · X25519 / ChaCha20-Poly1305"
+			d = "Noise NKpsk0 · configurable AEAD"
 		}
 		if t == "kcp-auto" {
 			d = "Measured FEC / no-FEC lane switching"
@@ -795,44 +810,48 @@ func transportSelect(mode string) (string, error) {
 	}
 }
 func setupServer() error {
-	title("CREATE SERVER", "Step 1/4 · Connection mode")
+	title("CREATE SERVER", "Step 1/5 · Connection mode")
 	dir, e := choose("Mode", "reverse", "reverse", "direct")
 	if e != nil {
 		return e
 	}
-	title("CREATE SERVER", "Step 2/4 · Service protocol")
-	text("  Mode: "+strings.ToUpper(dir), "dim")
+	title("CREATE SERVER", "Step 2/5 · Service protocol")
+	text("  "+strings.ToUpper(dir), "dim")
 	mode, e := choose("Select service protocol", "tcp", "tcp", "udp")
 	if e != nil {
 		return e
 	}
-	title("CREATE SERVER", "Step 3/4 · Transport")
+	title("CREATE SERVER", "Step 3/5 · Transport")
 	text("  "+strings.ToUpper(dir)+" / "+strings.ToUpper(mode), "dim")
 	t, e := transportSelect(mode)
 	if e != nil {
 		return e
 	}
-	title("CREATE SERVER", "Step 4/4 · Ports and review")
+	title("CREATE SERVER", "Step 4/5 · Addresses and ports")
 	text("  "+strings.ToUpper(dir)+" / "+strings.ToUpper(mode)+" · "+transLabel(t), "blue")
 	host := autoHost()
-	if host == "" {
-		text("  Public IP could not be inferred (NAT or multiple addresses).", "gold")
-		host, e = prompt("Public IP or domain of this server", "")
-		if e != nil {
-			return e
-		}
-	} else {
+	if host != "" {
 		text("  Detected public interface: "+host, "green")
+	} else {
+		text("  Public IP could not be inferred automatically.", "gold")
+	}
+	host, e = promptHost("Public IP or domain of this server", host)
+	if e != nil {
+		return e
 	}
 	control, e := portAsk("Tunnel control port", 8443)
 	if e != nil {
 		return e
 	}
-	service, e := portAsk("Inbound / published port", 443)
+	publishLabel, backendLabel := "Published port (server)", "Backend port (client)"
+	if dir == "direct" {
+		publishLabel, backendLabel = "Published port (client)", "Backend port (server)"
+	}
+	service, e := portAsk(publishLabel, 443)
 	if e != nil {
 		return e
 	}
-	target, e := portAsk("Backend inbound port (foreign)", service)
+	target, e := portAsk(backendLabel, service)
 	if e != nil {
 		return e
 	}
@@ -851,15 +870,12 @@ func setupServer() error {
 	if e != nil {
 		return e
 	}
-	heading("REVIEW")
-	fmt.Printf("  Mode %s · %s  |  Profile %s\n", dir, mode, profile)
-	for _, ep := range c.Endpoints {
-		fmt.Printf("  %s   %s\n", transLabel(ep.Transport), ep.Address)
+	title("CREATE SERVER", "Step 5/5 · Advanced settings")
+	if e = configureAdvanced(&c); e != nil {
+		return e
 	}
-	fmt.Printf("  Published %d → Target %d\n", service, target)
-	if c.NoisePublic != "" {
-		text("  Mekrov TCP: Noise NKpsk0 · encrypted records", "green")
-	}
+	title("CREATE SERVER", "Review before installing")
+	showConfigReview(c)
 	text("  Secret keys and peer identity generated automatically.", "green")
 	text("  Open only listed ports in the host/provider firewall.", "dim")
 	if !confirm("Create tunnel") {
@@ -868,6 +884,8 @@ func setupServer() error {
 	if e = install(c); e != nil {
 		return e
 	}
+	title("SERVER READY", "Waiting for your authenticated peer")
+	showOverlay(c)
 	showLink(c)
 	text("  Waiting is normal until peer authenticates.", "dim")
 	pause()
@@ -886,36 +904,37 @@ func readSecret(label string) (string, error) {
 	}
 	return s, nil
 }
-func setupClient() error {
-	title("CREATE CLIENT", "Paste the server pairing link")
-	fmt.Print(color("  › ", "blue", true) + "Pairing link (hidden): ")
-	var v string
-	// Use ReadPassword only on a TTY, preserving the existing buffered reader
-	// for noninteractive tests.
-	if term.IsTerminal(int(os.Stdin.Fd())) {
-		b, e := term.ReadPassword(int(os.Stdin.Fd()))
-		fmt.Println()
-		if e != nil {
-			return e
-		}
-		v = string(b)
-	} else {
-		s, e := reader.ReadString('\n')
-		if e != nil && s == "" {
-			return e
-		}
-		v = s
+func setupClient(expectedMode ...string) error {
+	title("CREATE CLIENT", "Step 1/2 · Paste the server pairing link")
+	v, e := readPairLink("Pairing link")
+	if e != nil {
+		return e
 	}
 	c, e := parsePair(v)
 	if e != nil {
 		return e
 	}
-	fmt.Printf("  Server %s  ·  %s / %s\n", c.Host, c.Direction, c.Mode)
-	fmt.Printf("  Published %d → Target %d\n", c.ServicePort, c.TargetPort)
-	for _, ep := range c.Endpoints {
-		fmt.Printf("  %s  %s\n", transLabel(ep.Transport), ep.Address)
+	if len(expectedMode) > 0 && c.Mode != expectedMode[0] {
+		return errors.New("link is not for a private TUN network")
 	}
+	title("CREATE CLIENT", "Step 2/2 · Review imported settings")
+	showConfigReview(c)
 	text("  Secret and certificate imported. No repeat entry.", "green")
+	ok, e := promptBool("Customize local settings", false)
+	if e != nil {
+		return e
+	}
+	if ok {
+		title("CLIENT ADVANCED", "Enter keeps each displayed value · q cancels")
+		if e = editLocalSettings(&c); e != nil {
+			return e
+		}
+		if e = validateUIConfig(c); e != nil {
+			return e
+		}
+		title("CREATE CLIENT", "Review updated local settings")
+		showConfigReview(c)
+	}
 	if !confirm("Create paired client") {
 		return errors.New("cancelled")
 	}
@@ -925,17 +944,13 @@ func setupClient() error {
 	for i := 0; i < 8; i++ {
 		s, e := status(c.Name)
 		if e == nil && s.Active != "" {
-			showStatus(s)
-			pause()
-			return nil
+			break
 		}
 		time.Sleep(time.Second)
 	}
-	if s, e := status(c.Name); e == nil {
-		showStatus(s)
-	} else {
-		text("  Service status not yet available; use Doctor.", "gold")
-	}
+	title("CLIENT READY", c.Name)
+	showConnectionState(c.Name, false)
+	showOverlay(c)
 	pause()
 	return nil
 }
@@ -946,19 +961,19 @@ func manage() error {
 	}
 	for {
 		title("MANAGE", n)
-		if s, e := status(n); e == nil {
-			fmt.Printf("  %s · %d sessions\n", s.Active, s.Connections)
-		} else {
-			text("  Not running / status unavailable", "gold")
+		showConnectionState(n, false)
+		if c, e := loadConfig(confPath(n)); e == nil {
+			showOverlay(c)
 		}
+		heading("ACTIONS")
 		opt(1, "▶", "Start", "")
 		opt(2, "■", "Stop", "")
 		opt(3, "↻", "Restart", "")
 		opt(4, "◇", "Show Pairing Link", "")
-		opt(5, "▥", "Recent Logs", "")
+		opt(5, "▥", "Connection Status & Logs", "Peer state and live journal")
 		opt(6, "⊕", "Doctor", "")
 		opt(7, "×", "Delete Selected", "")
-		opt(8, "◇", "Edit Port / Profile", "")
+		opt(8, "◇", "Edit Configuration", "Local and paired settings")
 		opt(0, "×", "Back", "")
 		v, e := choose("Select", "0", "0", "1", "2", "3", "4", "5", "6", "7", "8")
 		if e != nil {
@@ -974,6 +989,7 @@ func manage() error {
 				e = sys(map[string]string{"2": "stop", "3": "restart"}[v], unit(n))
 			}
 		case "4":
+			title("PAIRING LINK", n)
 			c, er := loadConfig(confPath(n))
 			if er != nil {
 				return er
@@ -985,10 +1001,7 @@ func manage() error {
 			}
 			pause()
 		case "5":
-			o, er := runCmd("journalctl", "-u", unit(n), "-n", "60", "--no-pager")
-			fmt.Print(safeLog(o))
-			e = er
-			pause()
+			e = connectionLogs(n, false)
 		case "6":
 			doctor(n)
 			pause()
@@ -1004,26 +1017,7 @@ func manage() error {
 				return nil
 			}
 		case "8":
-			c, er := loadConfig(confPath(n))
-			if er != nil {
-				return er
-			}
-			if c.Role == "client" {
-				p, er := portAsk("Local target port", c.TargetPort)
-				if er != nil {
-					return er
-				}
-				c.TargetPort = p
-			} else {
-				text("  Server port changes require pairing again. Create a replacement server.", "gold")
-			}
-			profile, er := choose("Profile", c.Profile, "balanced", "gaming", "stability")
-			if er != nil {
-				return er
-			}
-			c.Profile = profile
-			c.PrivacyPadding = profile != "gaming"
-			e = install(c)
+			e = editCoreTunnel(n)
 		}
 		if e != nil {
 			text(e.Error(), "red")
@@ -1113,6 +1107,12 @@ func doctor(n string, interactive ...bool) {
 	}
 }
 func showLogo() {
+	if columns() < 60 {
+		fmt.Println(color("  ◈ MEKROV", "ice", true) + color("  /  v"+version, "dim", false))
+		text("  TUNNEL CONTROL CENTER", "blue")
+		rule()
+		return
+	}
 	glyph := map[rune][]string{'M': {"█   █", "██ ██", "█ █ █", "█   █", "█   █"}, 'E': {"█████", "█    ", "████ ", "█    ", "█████"}, 'K': {"█  █ ", "█ █  ", "██   ", "█ █  ", "█  █ "}, 'R': {"████ ", "█   █", "████ ", "█  █ ", "█   █"}, 'O': {" ███ ", "█   █", "█   █", "█   █", " ███ "}, 'V': {"█   █", "█   █", "█   █", " █ █ ", "  █  "}}
 	for i := 0; i < 5; i++ {
 		var a []string
@@ -1130,7 +1130,7 @@ func menu() {
 		redraw()
 		showLogo()
 		ns := names()
-		fmt.Printf("  %d tunnels · Independent engine\n", len(ns))
+		fmt.Printf("  %d core tunnels · %d FRP adapters\n", len(ns), len(frpNames()))
 		heading("CONNECT")
 		opt(1, "↗", "Create Server", "Listen / Direct & Reverse")
 		opt(2, "↙", "Create Client", "One-link pairing")
@@ -1144,11 +1144,14 @@ func menu() {
 		opt(9, "⊕", "Doctor & Settings", "Health, resources & security")
 		opt(0, "×", "Exit", "")
 		rule()
+		if len(ns) > 0 {
+			heading("TUNNEL STATUS")
+		}
 		for _, n := range ns {
 			if s, e := status(n); e == nil {
-				fmt.Printf("  %s  %s  %s\n", color("●", "green", true), n, s.Active)
+				fmt.Printf("  %s  %s  %s\n", color("◇", "blue", true), n, nativeConnectionView(s).state)
 			} else {
-				fmt.Printf("  %s  %s stopped\n", color("○", "dim", false), n)
+				fmt.Printf("  %s  %s offline / unavailable\n", color("○", "dim", false), n)
 			}
 		}
 		v, e := choose("Select [0–9]", "0", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9")
@@ -1244,43 +1247,46 @@ func privateMenu() error {
 		return errors.New("Linux /dev/net/tun is unavailable; no changes made")
 	}
 	if v == "2" {
-		return setupClient()
+		return setupClient("tun")
 	}
-	title("CREATE TUN SERVER", "Step 1/3 · Connection")
+	title("CREATE TUN SERVER", "Step 1/4 · Connection")
 	dir, e := choose("Mode", "reverse", "reverse", "direct")
 	if e != nil {
 		return e
 	}
-	protocol, e := choose("Forward protocol", "tcp", "tcp", "udp")
+	protocol, e := choose("Forward protocol", "tcp", "tcp", "udp", "none")
 	if e != nil {
 		return e
 	}
-	title("CREATE TUN SERVER", "Step 2/3 · Transport")
+	title("CREATE TUN SERVER", "Step 2/4 · Transport")
 	t, e := transportSelect("tun")
 	if e != nil {
 		return e
 	}
-	title("CREATE TUN SERVER", "Step 3/3 · Ports")
+	title("CREATE TUN SERVER", "Step 3/4 · Addresses and ports")
 	host := autoHost()
-	if host == "" {
-		host, e = prompt("Public IP or domain", "")
-		if e != nil {
-			return e
-		}
-	} else {
+	if host != "" {
 		text("  Detected IP: "+host, "green")
+	}
+	host, e = promptHost("Public IP or domain", host)
+	if e != nil {
+		return e
 	}
 	control, e := portAsk("Control port", 8443)
 	if e != nil {
 		return e
 	}
-	pub, e := portAsk("Published / forwarding port", 443)
-	if e != nil {
-		return e
-	}
-	target, e := portAsk("Backend inbound port", pub)
-	if e != nil {
-		return e
+	// A pure private overlay needs no public service port.
+	pub, target := 1, 1
+	if protocol != "none" {
+		pub, e = portAsk("Published / forwarding port", 443)
+		if e != nil {
+			return e
+		}
+		target, e = portAsk("Backend inbound port", pub)
+		if e != nil {
+			return e
+		}
 	}
 	n, e := prompt("Tunnel name", "private-net")
 	if e != nil {
@@ -1290,14 +1296,21 @@ func privateMenu() error {
 	if e != nil {
 		return e
 	}
-	prepareTunForward(&c, protocol, pub, target)
-	if e = c.Validate(); e != nil {
+	if protocol == "none" {
+		prepareTunForward(&c, "tcp", pub, target)
+		c.TUNForward, c.TUNRelayPort = "", 0
+	} else {
+		prepareTunForward(&c, protocol, pub, target)
+	}
+	title("CREATE TUN SERVER", "Step 4/4 · Advanced settings")
+	if e = configureAdvanced(&c); e != nil {
 		return e
 	}
-	heading("REVIEW")
-	text("  Peer IPv4 "+c.Overlay4+" ⇄ "+c.Peer4, "blue")
-	text("  Peer IPv6 "+c.Overlay6+" ⇄ "+c.Peer6, "blue")
-	fmt.Printf("  Forward %d/%s → backend %d\n", pub, protocol, target)
+	if e = validateUIConfig(c); e != nil {
+		return e
+	}
+	title("CREATE TUN SERVER", "Review before installing")
+	showConfigReview(c)
 	text("  No global forwarding or default route changes.", "dim")
 	if !confirm("Install TUN tunnel") {
 		return nil
@@ -1305,6 +1318,8 @@ func privateMenu() error {
 	if e = install(c); e != nil {
 		return e
 	}
+	title("TUN SERVER READY", "Private address pair · one-link setup")
+	showOverlay(c)
 	showLink(c)
 	pause()
 	return nil

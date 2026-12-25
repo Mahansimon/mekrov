@@ -44,25 +44,29 @@ type yamSession struct {
 	once sync.Once
 }
 
-func yamConfig() *yamux.Config {
-	c := yamux.DefaultConfig()
-	c.EnableKeepAlive = true
-	c.KeepAliveInterval = 10 * time.Second
-	c.ConnectionWriteTimeout = 12 * time.Second
-	c.StreamOpenTimeout = 5 * time.Second
-	c.StreamCloseTimeout = 15 * time.Second
-	c.AcceptBacklog = maxStreams
-	c.MaxStreamWindowSize = 512 * 1024
-	c.LogOutput = io.Discard
-	return c
+func yamConfig(c Config) *yamux.Config {
+	cfg := yamux.DefaultConfig()
+	cfg.EnableKeepAlive = true
+	cfg.KeepAliveInterval = keepalivePeriod(c)
+	cfg.ConnectionWriteTimeout = 12 * time.Second
+	cfg.StreamOpenTimeout = 5 * time.Second
+	cfg.StreamCloseTimeout = 15 * time.Second
+	cfg.AcceptBacklog = maxStreams
+	cfg.MaxStreamWindowSize = 512 * 1024
+	cfg.LogOutput = io.Discard
+	return cfg
 }
-func wrapYam(conn net.Conn, server bool) (Session, error) {
+func wrapYam(conn net.Conn, server bool, configs ...Config) (Session, error) {
+	var c Config
+	if len(configs) > 0 {
+		c = configs[0]
+	}
 	var s *yamux.Session
 	var e error
 	if server {
-		s, e = yamux.Server(conn, yamConfig())
+		s, e = yamux.Server(conn, yamConfig(c))
 	} else {
-		s, e = yamux.Client(conn, yamConfig())
+		s, e = yamux.Client(conn, yamConfig(c))
 	}
 	if e != nil {
 		conn.Close()
@@ -160,6 +164,13 @@ func (a *tcpAcceptor) pump() {
 				if tc, ok := c.(*net.TCPConn); ok {
 					tc.SetNoDelay(true)
 					tc.SetKeepAlive(true)
+					if a.noiseCfg != nil {
+						_ = tc.SetKeepAlivePeriod(keepalivePeriod(*a.noiseCfg))
+					}
+				}
+				var cfg Config
+				if a.noiseCfg != nil {
+					cfg = *a.noiseCfg
 				}
 				var r net.Conn
 				if a.private && a.noiseCfg != nil && a.noiseCfg.NoisePublic != "" {
@@ -171,7 +182,7 @@ func (a *tcpAcceptor) pump() {
 					r = secured
 				} else {
 					tlsConn := tls.Server(c, a.tc)
-					tlsConn.SetDeadline(time.Now().Add(8 * time.Second))
+					tlsConn.SetDeadline(time.Now().Add(handshakeTimeout(cfg)))
 					if er := tlsConn.HandshakeContext(a.ctx); er != nil {
 						c.Close()
 						return
@@ -182,7 +193,7 @@ func (a *tcpAcceptor) pump() {
 						r = &recordConn{Conn: r, padding: a.padding}
 					}
 				}
-				s, e := wrapYam(r, true)
+				s, e := wrapYam(r, true, cfg)
 				if e != nil {
 					c.Close()
 					return
@@ -240,8 +251,8 @@ func (a *qAcceptor) Accept(ctx context.Context) (Session, error) {
 	return &quicSession{q, a.datagrams}, nil
 }
 func (a *qAcceptor) Close() error { return a.ln.Close() }
-func qConfig(datagrams bool) *quic.Config {
-	return &quic.Config{EnableDatagrams: datagrams, MaxIdleTimeout: 30 * time.Second, KeepAlivePeriod: 10 * time.Second, HandshakeIdleTimeout: 8 * time.Second, MaxIncomingStreams: maxStreams, MaxIncomingUniStreams: 0}
+func qConfig(datagrams bool, c Config) *quic.Config {
+	return &quic.Config{EnableDatagrams: datagrams, MaxIdleTimeout: max(30*time.Second, 3*keepalivePeriod(c)), KeepAlivePeriod: keepalivePeriod(c), HandshakeIdleTimeout: handshakeTimeout(c), MaxIncomingStreams: maxStreams, MaxIncomingUniStreams: 0}
 }
 func tuneKCP(k *kcp.UDPSession) {
 	k.SetStreamMode(true)
@@ -411,6 +422,7 @@ func (f flushWriter) Write(b []byte) (int, error) {
 }
 
 type webAcceptor struct {
+	cfg  Config
 	srv  *http.Server
 	h3   *http3.Server
 	ln   io.Closer
@@ -426,7 +438,7 @@ func (a *webAcceptor) Accept(ctx context.Context) (Session, error) {
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	case c := <-a.ch:
-		return wrapYam(c, true)
+		return wrapYam(c, true, a.cfg)
 	}
 }
 func (a *webAcceptor) Close() error {
@@ -449,7 +461,7 @@ func newWebAcceptor(c Config, ep Endpoint) (Acceptor, error) {
 	if e != nil {
 		return nil, e
 	}
-	a := &webAcceptor{ch: make(chan net.Conn, 32), done: make(chan struct{})}
+	a := &webAcceptor{cfg: c, ch: make(chan net.Conn, 32), done: make(chan struct{})}
 	slots := make(chan struct{}, 64)
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/mekrov/session" {
@@ -473,8 +485,16 @@ func newWebAcceptor(c Config, ep Endpoint) (Acceptor, error) {
 			raw := websocket.NetConn(ctx, ws, websocket.MessageBinary)
 			// Handler return should not cancel accepted connection; wait until it closes.
 			d := &duplexConn{reader: raw, writer: raw, closeFn: func() { raw.Close() }, cancel: cancel, done: make(chan struct{}), local: raw.LocalAddr(), remote: raw.RemoteAddr()}
+			var conn net.Conn = d
+			if c.NoiseOverWeb {
+				conn, e = noiseHandshake(d, c, true)
+				if e != nil {
+					d.Close()
+					return
+				}
+			}
 			select {
-			case a.ch <- d:
+			case a.ch <- conn:
 			case <-a.done:
 				d.Close()
 				return
@@ -501,8 +521,17 @@ func newWebAcceptor(c Config, ep Endpoint) (Acceptor, error) {
 			return
 		}
 		d := &duplexConn{reader: r.Body, writer: flushWriter{w}, done: make(chan struct{}), local: httpAddr("server"), remote: httpAddr(r.RemoteAddr), closeFn: func() { _ = http.NewResponseController(w).SetWriteDeadline(time.Now()) }}
+		var conn net.Conn = d
+		if c.NoiseOverWeb {
+			var er error
+			conn, er = noiseHandshake(d, c, true)
+			if er != nil {
+				d.Close()
+				return
+			}
+		}
 		select {
-		case a.ch <- d:
+		case a.ch <- conn:
 		case <-a.done:
 			d.Close()
 			return
@@ -525,7 +554,7 @@ func newWebAcceptor(c Config, ep Endpoint) (Acceptor, error) {
 			return nil, e
 		}
 		a.ln = conn
-		a.h3 = &http3.Server{TLSConfig: t, Handler: handler, QUICConfig: qConfig(false)}
+		a.h3 = &http3.Server{TLSConfig: t, Handler: handler, QUICConfig: qConfig(false, c)}
 		go func() {
 			if e := a.h3.Serve(conn); e != nil {
 				a.Close()
@@ -562,17 +591,17 @@ func dialWeb(ctx context.Context, c Config, ep Endpoint) (Session, error) {
 		return nil, e
 	}
 	if ep.Transport == "wss" {
-		tr := &http.Transport{TLSClientConfig: t, TLSHandshakeTimeout: 8 * time.Second, ForceAttemptHTTP2: false, DisableKeepAlives: true}
+		tr := &http.Transport{TLSClientConfig: t, TLSHandshakeTimeout: handshakeTimeout(c), ForceAttemptHTTP2: false, DisableKeepAlives: true}
 		ws, _, e := websocket.Dial(ctx, "wss://"+ep.Address+"/mekrov/session", &websocket.DialOptions{HTTPClient: &http.Client{Transport: tr}, CompressionMode: websocket.CompressionDisabled})
 		if e != nil {
 			return nil, e
 		}
-		return wrapYam(websocket.NetConn(context.Background(), ws, websocket.MessageBinary), false)
+		return wrapWebClient(websocket.NetConn(context.Background(), ws, websocket.MessageBinary), c)
 	}
 	var tr http.RoundTripper
 	var cleanup func()
 	if ep.Transport == "h3" {
-		h := &http3.Transport{TLSClientConfig: t, QUICConfig: qConfig(false)}
+		h := &http3.Transport{TLSClientConfig: t, QUICConfig: qConfig(false, c)}
 		tr = h
 		cleanup = func() { h.Close() }
 	} else {
@@ -631,8 +660,27 @@ func dialWeb(ctx context.Context, c Config, ep Endpoint) (Session, error) {
 			return nil, errors.New("HTTP transport failed")
 		}
 		d := &duplexConn{reader: out.r.Body, writer: pw, cancel: cancel, closeFn: func() { pw.Close(); pr.Close(); cleanup() }, done: make(chan struct{}), local: httpAddr("client"), remote: httpAddr(ep.Address)}
-		return wrapYam(d, false)
+		return wrapWebClient(d, c)
 	}
+}
+
+// Use the existing authenticated TLS connection as the outer transport, and
+// optionally pair the peers with an independent Noise secure channel.
+func wrapWebClient(raw net.Conn, c Config) (Session, error) {
+	conn := raw
+	if c.NoiseOverWeb {
+		var e error
+		conn, e = noiseHandshake(raw, c, false)
+		if e != nil {
+			raw.Close()
+			return nil, e
+		}
+	}
+	s, e := wrapYam(conn, false, c)
+	if e != nil {
+		conn.Close()
+	}
+	return s, e
 }
 func listenTransport(c Config, ep Endpoint) (Acceptor, error) {
 	switch ep.Transport {
@@ -643,7 +691,7 @@ func listenTransport(c Config, ep Endpoint) (Acceptor, error) {
 		if e != nil {
 			return nil, e
 		}
-		ln, e := quic.ListenAddr(endpointBind(c, ep), t, qConfig(ep.Transport == "quic-datagram"))
+		ln, e := quic.ListenAddr(endpointBind(c, ep), t, qConfig(ep.Transport == "quic-datagram", c))
 		if e != nil {
 			return nil, e
 		}
@@ -671,7 +719,14 @@ func listenTransport(c Config, ep Endpoint) (Acceptor, error) {
 		return newTCPAcceptor(ln, t, ep.Transport == "mekrov-tcp", c.PrivacyPadding, &c), nil
 	}
 }
-func dialTransport(ctx context.Context, c Config, ep Endpoint) (Session, error) {
+func dialTransport(ctx context.Context, c Config, ep Endpoint) (session Session, err error) {
+	if c.TLSHybridOnly && ep.Transport != "mekrov-tcp" && ep.Transport != "dtls" {
+		defer func() {
+			if err != nil {
+				err = fmt.Errorf("TLS hybrid X25519+ML-KEM-768 required: %w", err)
+			}
+		}()
+	}
 	switch ep.Transport {
 	case "wss", "h2", "h3":
 		return dialWeb(ctx, c, ep)
@@ -680,7 +735,7 @@ func dialTransport(ctx context.Context, c Config, ep Endpoint) (Session, error) 
 		if e != nil {
 			return nil, e
 		}
-		q, e := quic.DialAddr(ctx, ep.Address, t, qConfig(ep.Transport == "quic-datagram"))
+		q, e := quic.DialAddr(ctx, ep.Address, t, qConfig(ep.Transport == "quic-datagram", c))
 		if e != nil {
 			return nil, e
 		}
@@ -705,7 +760,7 @@ func dialTransport(ctx context.Context, c Config, ep Endpoint) (Session, error) 
 			tuneKCP(k)
 			raw = k
 		} else {
-			raw, e = (&net.Dialer{Timeout: 8 * time.Second, KeepAlive: 10 * time.Second}).DialContext(ctx, "tcp", ep.Address)
+			raw, e = (&net.Dialer{Timeout: connectTimeout(c), KeepAlive: keepalivePeriod(c)}).DialContext(ctx, "tcp", ep.Address)
 			if e != nil {
 				return nil, e
 			}
@@ -719,10 +774,10 @@ func dialTransport(ctx context.Context, c Config, ep Endpoint) (Session, error) 
 				raw.Close()
 				return nil, er
 			}
-			return wrapYam(secured, false)
+			return wrapYam(secured, false, c)
 		}
 		tlsConn := tls.Client(raw, t)
-		tlsConn.SetDeadline(time.Now().Add(8 * time.Second))
+		tlsConn.SetDeadline(time.Now().Add(handshakeTimeout(c)))
 		if e = tlsConn.HandshakeContext(ctx); e != nil {
 			raw.Close()
 			return nil, e
@@ -732,7 +787,7 @@ func dialTransport(ctx context.Context, c Config, ep Endpoint) (Session, error) 
 		if ep.Transport == "mekrov-tcp" {
 			conn = &recordConn{Conn: conn, padding: c.PrivacyPadding}
 		}
-		return wrapYam(conn, false)
+		return wrapYam(conn, false, c)
 	}
 }
 func transLabel(t string) string {

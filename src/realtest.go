@@ -38,7 +38,7 @@ type realPlan struct {
 	Cases []string `json:"cases"`
 }
 
-var realCases = []string{"tcp", "udp", "tun-tcp", "tun-udp", "frp-tcp", "frp-udp", "privileged"}
+var realCases = []string{"tcp", "udp", "tun-tcp", "tun-udp", "frp-tcp", "frp-udp", "frp-native-tcp", "frp-native-udp", "frp-kcp-tcp", "frp-kcp-udp", "crypto-tcp", "privileged"}
 
 func realCaseOK(s string) bool {
 	for _, v := range realCases {
@@ -49,7 +49,7 @@ func realCaseOK(s string) bool {
 	return false
 }
 func realPlanValid(p realPlan) error {
-	if p.V != 1 || !safeName.MatchString(p.ID) || !strings.HasPrefix(p.ID, "mkvcheck-") || len(p.ID) > 22 || !validHost(p.Host) || p.Base < 1024 || p.Base > 65400 || len(p.Cases) > 7 {
+	if p.V != 1 || !safeName.MatchString(p.ID) || !strings.HasPrefix(p.ID, "mkvcheck-") || len(p.ID) > 22 || !validHost(p.Host) || p.Base < 1024 || p.Base > 65400 || len(p.Cases) > len(realCases) {
 		return errors.New("invalid test plan")
 	}
 	if len(p.Cert) > 16000 {
@@ -137,6 +137,16 @@ func caseOffset(kind string) int {
 		return 65
 	case "privileged":
 		return 75
+	case "frp-native-tcp":
+		return 85
+	case "frp-native-udp":
+		return 90
+	case "crypto-tcp":
+		return 100
+	case "frp-kcp-tcp":
+		return 118
+	case "frp-kcp-udp":
+		return 123
 	}
 	return 0
 }
@@ -146,7 +156,7 @@ func casePorts(p realPlan, kind string) (ctrl, pub, target int) {
 	if kind == "privileged" {
 		return 330, ctrl + 1, ctrl + 2
 	}
-	if kind == "tcp" || kind == "udp" {
+	if kind == "tcp" || kind == "udp" || kind == "crypto-tcp" {
 		return ctrl, ctrl + 12, ctrl + 13
 	}
 	return ctrl, ctrl + 1, ctrl + 2
@@ -154,7 +164,7 @@ func casePorts(p realPlan, kind string) (ctrl, pub, target int) {
 func realCaseConfig(p realPlan, kind, role, key, noisePrivate string) (Config, error) {
 	ctrl, pub, target := casePorts(p, kind)
 	mode := kind
-	if kind == "privileged" {
+	if kind == "privileged" || kind == "crypto-tcp" {
 		mode = "tcp"
 	}
 	if strings.HasPrefix(kind, "tun-") {
@@ -167,6 +177,9 @@ func realCaseConfig(p realPlan, kind, role, key, noisePrivate string) (Config, e
 	transports := []string{"mekrov-tcp", "tcp-tls", "wss", "h2", "h3", "quic", "quic-datagram", "kcp", "kcp-lite"}
 	if kind == "udp" {
 		transports = append(transports, "dtls")
+	}
+	if kind == "crypto-tcp" {
+		transports = []string{"mekrov-tcp", "wss", "h2", "h3"}
 	}
 	if mode == "tun" || kind == "privileged" {
 		transports = []string{"mekrov-tcp"}
@@ -184,6 +197,11 @@ func realCaseConfig(p realPlan, kind, role, key, noisePrivate string) (Config, e
 		eps = append(eps, Endpoint{t, addrFor(p.Host, port)})
 	}
 	c := Config{Name: p.ID + "-" + kind, Role: role, Direction: "reverse", Mode: mode, Profile: "balanced", Host: p.Host, Endpoints: eps, ListenHost: bind, PublishHost: "127.0.0.1", ServicePort: pub, TargetHost: "127.0.0.1", TargetPort: target, Token: p.Token, CertPEM: p.Cert, KeyPEM: key, NoisePublic: p.Noise, NoisePrivate: noisePrivate, MaxStreams: maxStreams, PrivacyPadding: true}
+	if kind == "crypto-tcp" {
+		c.NoiseCipher = "aes-256-gcm"
+		c.NoiseOverWeb = true
+		c.TLSHybridOnly = true
+	}
 	if mode == "tun" {
 		prepareTunForward(&c, strings.TrimPrefix(kind, "tun-"), pub, target)
 	}
@@ -198,7 +216,13 @@ func realFRPConfig(p realPlan, kind, role, key string) FRPConfig {
 	if role == "client" {
 		key = ""
 	}
-	return FRPConfig{Name: p.ID + "-" + kind, Role: role, Host: p.Host, Control: ctrl, Published: pub, Target: target, Protocol: strings.TrimPrefix(kind, "frp-"), Carrier: "quic", Token: p.Token, CertPEM: p.Cert, KeyPEM: key, PublishHost: "127.0.0.1"}
+	carrier := "quic"
+	if strings.HasPrefix(kind, "frp-native-") {
+		carrier = "tcp"
+	} else if strings.HasPrefix(kind, "frp-kcp-") {
+		carrier = "kcp"
+	}
+	return FRPConfig{Name: p.ID + "-" + kind, Role: role, Host: p.Host, Control: ctrl, Published: pub, Target: target, Protocol: testCaseProtocol(kind), Carrier: carrier, Token: p.Token, CertPEM: p.Cert, KeyPEM: key, PublishHost: "127.0.0.1"}
 }
 func removeRealCase(p realPlan, kind string) {
 	n := p.ID + "-" + kind
@@ -427,7 +451,7 @@ func runRealTestServer() error {
 		_, pub, _ := casePorts(p, kind)
 		protocol := testCaseProtocol(kind)
 		name := p.ID + "-" + kind
-		if kind == "tcp" || kind == "udp" {
+		if kind == "tcp" || kind == "udp" || kind == "crypto-tcp" {
 			s, e := status(name)
 			if e != nil {
 				fmt.Printf("FAIL %s status: %v\n", kind, e)
@@ -469,6 +493,23 @@ func runRealTestServer() error {
 				}
 			}
 		} else {
+			if strings.HasPrefix(kind, "tun-") {
+				c, err := loadConfig(filepath.Join(configRoot, name, "config.json"))
+				if err != nil {
+					fmt.Printf("FAIL %s overlay config: %v\n", kind, err)
+					failures = append(failures, kind+" overlay config")
+				} else {
+					for _, target := range [][2]string{{c.Overlay4, c.Peer4}, {c.Overlay6, c.Peer6}} {
+						src, dst := parsedAddr(target[0]), parsedAddr(target[1])
+						if _, err := runCmd("ping", "-n", "-c", "3", "-W", "2", "-I", src.String(), dst.String()); err != nil {
+							fmt.Printf("FAIL %s ping %s -> %s: %v\n", kind, src, dst, err)
+							failures = append(failures, kind+" private IP ping "+dst.String())
+						} else {
+							fmt.Printf("PASS %s private IP ping %s -> %s\n", kind, src, dst)
+						}
+					}
+				}
+			}
 			if e = echoTestOnce(protocol, pub); e != nil {
 				fmt.Printf("FAIL %s port forwarding: %v\n", kind, e)
 				failures = append(failures, kind+" forwarding")
@@ -553,7 +594,7 @@ func runRealTestClient() error {
 		return e
 	}
 	title("REAL VPS TEST", "Foreign client · one private test link")
-	link, e := readSecret("Paste Iranian test link")
+	link, e := readPairLink("Paste Iranian test link")
 	if e != nil {
 		return e
 	}

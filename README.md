@@ -1,62 +1,51 @@
+<div align="center">
+
 # Mekrov
 
-Independent, encrypted network tunneling engine and Linux CLI manager.
+**Independent encrypted tunnel engine · Linux CLI**
 
-> **v0.2.0-rc1 — pre-release.** Local integration and race tests passed; verification on real two-host deployments is still pending. Do not treat this as a production-certified release.
+[فارسی](README.fa.md) · [Releases](https://github.com/Mahansimon/mekrov/releases)
+
+</div>
 
 ## Install
 
 Linux x86_64 with systemd. Run on both machines:
 
 ```bash
-curl -fL https://github.com/Mahansimon/mekrov/releases/download/v0.2.0-rc1/Mekrov-0.2.0-rc1.sh -o Mekrov-0.2.0-rc1.sh && \
-echo '6a4b03716b7b08fa5e0657dfb4efea3cfe575b7b08eb3ad5930f1343a0a012f2  Mekrov-0.2.0-rc1.sh' | sha256sum -c - && \
-sudo bash Mekrov-0.2.0-rc1.sh
+curl -fL https://github.com/Mahansimon/mekrov/releases/download/v0.2.0-rc2/Mekrov-0.2.0-rc2.sh -o mekrov.sh && \
+echo 'af8ee8a09ff1b64aa68b2a3da3fbdf0883cd1bd25e66cf453cf8c0e1230cd059  mekrov.sh' | sha256sum -c - && \
+sudo bash mekrov.sh
 ```
 
-**Offline:** Download the same single-file installer from [Releases](https://github.com/Mahansimon/mekrov/releases), upload it to your machine, and run:
+**Offline:** Upload the same single-file installer from [Releases](https://github.com/Mahansimon/mekrov/releases), then run:
 
 ```bash
-sudo bash Mekrov-0.2.0-rc1.sh
+sudo bash Mekrov-0.2.0-rc2.sh
 ```
 
-Launch the menu again with `sudo mekrov`.
-
-## Getting started
-
-1. On the listening server, choose **Create Server** and select direction, protocol, transport, control port and forwarded port.
-2. On the peer, choose **Create Client** and paste the private pairing link.
-3. Manage, inspect and diagnose the tunnel from the menu.
-
-Keep pairing links private; they contain credentials. Open only the required control and published ports.
+Open the CLI again with `sudo mekrov`.
 
 ## Features
 
-- Direct and reverse TCP/UDP forwarding; one-link pairing.
-- Mekrov TCP: Noise NKpsk0 encrypted record transport over TCP with pinned peer identity and authenticated records.
-- TCP/TLS, WSS, HTTP/2, HTTP/3, QUIC streams/datagrams, UDP/DTLS and adaptive KCP; Smart transport selection.
-- Gaming profiles, bandwidth benchmark, private TUN overlay with port forwarding.
-- Separate FRP QUIC adapter (TCP/UDP forwarding).
-- Systemd service lifecycle, diagnostics, port-conflict reporting and rollback.
+- Direct / reverse TCP and UDP port forwarding; one-link pairing.
+- Mekrov TCP: Noise NKpsk0, X25519, authenticated ChaCha20-Poly1305 or AES-256-GCM records.
+- TCP/TLS, WSS, HTTP/2, HTTP/3, QUIC, DTLS and KCP; optional additional Noise encryption within genuine web transports.
+- Optional required hybrid X25519+ML-KEM-768 TLS key exchange; no classical-only fallback on selected TLS carriers.
+- Smart transport selection, gaming profiles, benchmark, private IPv4/IPv6 TUN forwarding.
+- FRP adapter, advanced creation and editing, live connection state, failure diagnostics and rollback.
 
-No protocol guarantees invisibility to network inspection. FRP TCP/KCP carrier modes have not passed validation and are not enabled.
+## Pairing
 
-## Real two-host verification
+Create the listener, select the direction, protocol, transport, ports and advanced options; press Enter to retain defaults. On the peer import the private pairing link. Changes to shared security or endpoint settings require a fresh pairing link on the peer.
 
-On the listener: `sudo bash Mekrov-0.2.0-rc1.sh --test-iran`
+**Keep pairing links private.** They include credentials. Open only required ports.
 
-On the peer: `sudo bash Mekrov-0.2.0-rc1.sh --test-foreign`
+## Verification
 
-Paste the private test link on the peer, leave both running, then inspect the listener's RESULT. Temporary test services use a separate port range (ensure reachability) and are cleaned up afterward.
+This is a pre-release. Local tests have passed; full systemd, kernel TUN and real WAN verification is still pending. No transport guarantees invisibility to DPI.
 
-## Build from source
+- Listener: `sudo bash Mekrov-0.2.0-rc2.sh --test-iran`
+- Peer: `sudo bash Mekrov-0.2.0-rc2.sh --test-foreign`
 
-Go 1.27.5, Linux amd64:
-
-```bash
-go test ./...
-go vet ./...
-CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -buildvcs=false -trimpath -ldflags="-s -w" -o mekrov .
-```
-
-The installer includes the separately distributed official [FRP v0.72.1](https://github.com/fatedier/frp/releases/tag/v0.72.1) binaries and third-party notices. See `BUILD-MANIFEST.txt`, `TEST-REPORT.txt` and `licenses/`.
+See [build documentation](docs/BUILD.md) and [third-party notices](licenses/).
