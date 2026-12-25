@@ -26,8 +26,9 @@ import (
 	"time"
 )
 
-const version = "0.2.0-rc2"
-const maxStreams = 512
+const version = "0.2.0-rc3"
+const maxStreams = 2048
+const defaultMaxStreams = 1024
 
 var knownTransports = []string{"mekrov-tcp", "tcp-tls", "wss", "h2", "h3", "quic", "quic-datagram", "kcp", "kcp-lite", "dtls"}
 var safeName = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}$`)
@@ -389,7 +390,7 @@ func newServer(name, host, dir, mode, profile, t string, control, service, targe
 	if a, err := netip.ParseAddr(host); err == nil && a.Is6() {
 		bind = "::"
 	}
-	c := Config{Name: name, Role: "server", Direction: dir, Mode: mode, Profile: profile, Host: host, Endpoints: eps, ListenHost: bind, ServicePort: service, TargetHost: "127.0.0.1", TargetPort: target, Token: token, CertPEM: cert, KeyPEM: key, MaxStreams: maxStreams, PrivacyPadding: profile != "gaming"}
+	c := Config{Name: name, Role: "server", Direction: dir, Mode: mode, Profile: profile, Host: host, Endpoints: eps, ListenHost: bind, ServicePort: service, TargetHost: "127.0.0.1", TargetPort: target, Token: token, CertPEM: cert, KeyPEM: key, MaxStreams: defaultMaxStreams, PrivacyPadding: profile != "gaming"}
 	for _, ep := range c.Endpoints {
 		if ep.Transport == "mekrov-tcp" {
 			c.NoisePublic, c.NoisePrivate, e = noiseKeyPair()
@@ -443,7 +444,7 @@ func parsePair(link string) (Config, error) {
 	if ip, e := netip.ParseAddr(p.Host); e == nil && ip.Is6() {
 		bind = "::"
 	}
-	c := Config{Name: p.Name, Role: "client", Direction: p.Direction, Mode: p.Mode, Profile: p.Profile, Host: p.Host, Endpoints: p.Endpoints, ListenHost: bind, ServicePort: p.ServicePort, TargetHost: "127.0.0.1", TargetPort: p.TargetPort, Token: p.Token, CertPEM: p.CertPEM, MaxStreams: maxStreams, PrivacyPadding: p.PrivacyPadding, NoisePublic: p.NoisePublic, NoiseCipher: p.NoiseCipher, NoiseOverWeb: p.NoiseOverWeb, TLSHybridOnly: p.TLSHybridOnly, TUNForward: p.TUNForward, TUNRelayPort: p.TUNRelayPort, TunnelMTU: p.TunnelMTU}
+	c := Config{Name: p.Name, Role: "client", Direction: p.Direction, Mode: p.Mode, Profile: p.Profile, Host: p.Host, Endpoints: p.Endpoints, ListenHost: bind, ServicePort: p.ServicePort, TargetHost: "127.0.0.1", TargetPort: p.TargetPort, Token: p.Token, CertPEM: p.CertPEM, MaxStreams: defaultMaxStreams, PrivacyPadding: p.PrivacyPadding, NoisePublic: p.NoisePublic, NoiseCipher: p.NoiseCipher, NoiseOverWeb: p.NoiseOverWeb, TLSHybridOnly: p.TLSHybridOnly, TUNForward: p.TUNForward, TUNRelayPort: p.TUNRelayPort, TunnelMTU: p.TunnelMTU}
 	if c.Mode == "tun" {
 		c.Overlay4, c.Peer4, c.Overlay6, c.Peer6 = p.Peer4, p.Overlay4, p.Peer6, p.Overlay6
 	}

@@ -196,7 +196,7 @@ func realCaseConfig(p realPlan, kind, role, key, noisePrivate string) (Config, e
 		}
 		eps = append(eps, Endpoint{t, addrFor(p.Host, port)})
 	}
-	c := Config{Name: p.ID + "-" + kind, Role: role, Direction: "reverse", Mode: mode, Profile: "balanced", Host: p.Host, Endpoints: eps, ListenHost: bind, PublishHost: "127.0.0.1", ServicePort: pub, TargetHost: "127.0.0.1", TargetPort: target, Token: p.Token, CertPEM: p.Cert, KeyPEM: key, NoisePublic: p.Noise, NoisePrivate: noisePrivate, MaxStreams: maxStreams, PrivacyPadding: true}
+	c := Config{Name: p.ID + "-" + kind, Role: role, Direction: "reverse", Mode: mode, Profile: "balanced", Host: p.Host, Endpoints: eps, ListenHost: bind, PublishHost: "127.0.0.1", ServicePort: pub, TargetHost: "127.0.0.1", TargetPort: target, Token: p.Token, CertPEM: p.Cert, KeyPEM: key, NoisePublic: p.Noise, NoisePrivate: noisePrivate, MaxStreams: defaultMaxStreams, PrivacyPadding: true}
 	if kind == "crypto-tcp" {
 		c.NoiseCipher = "aes-256-gcm"
 		c.NoiseOverWeb = true

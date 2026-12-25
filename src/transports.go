@@ -51,7 +51,7 @@ func yamConfig(c Config) *yamux.Config {
 	cfg.ConnectionWriteTimeout = 12 * time.Second
 	cfg.StreamOpenTimeout = 5 * time.Second
 	cfg.StreamCloseTimeout = 15 * time.Second
-	cfg.AcceptBacklog = maxStreams
+	cfg.AcceptBacklog = min(maxStreams+64, max(128, c.MaxStreams+64))
 	cfg.MaxStreamWindowSize = 512 * 1024
 	cfg.LogOutput = io.Discard
 	return cfg
@@ -252,7 +252,7 @@ func (a *qAcceptor) Accept(ctx context.Context) (Session, error) {
 }
 func (a *qAcceptor) Close() error { return a.ln.Close() }
 func qConfig(datagrams bool, c Config) *quic.Config {
-	return &quic.Config{EnableDatagrams: datagrams, MaxIdleTimeout: max(30*time.Second, 3*keepalivePeriod(c)), KeepAlivePeriod: keepalivePeriod(c), HandshakeIdleTimeout: handshakeTimeout(c), MaxIncomingStreams: maxStreams, MaxIncomingUniStreams: 0}
+	return &quic.Config{EnableDatagrams: datagrams, MaxIdleTimeout: max(30*time.Second, 3*keepalivePeriod(c)), KeepAlivePeriod: keepalivePeriod(c), HandshakeIdleTimeout: handshakeTimeout(c), MaxIncomingStreams: int64(min(maxStreams+64, max(128, c.MaxStreams+64))), MaxIncomingUniStreams: 0}
 }
 func tuneKCP(k *kcp.UDPSession) {
 	k.SetStreamMode(true)

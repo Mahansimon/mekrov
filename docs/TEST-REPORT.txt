@@ -1,18 +1,26 @@
-Mekrov 0.2.0-rc2 — local verification, not production certification
+Mekrov 0.2.0-rc3 — local verification, not production certification
 
-- Full regression: 31 top-level tests and 31 subtests passed (8.412 s);
-  the sustained test was subsequently run separately and passed.
-- go vet passed; targeted race detector suite passed (7.481 s).
-- 100 concurrent native Mekrov TCP clients completed 60 seconds with
-  993,878,016 authenticated echo bytes verified in each direction locally.
-- Actual official FRP v0.72.1 processes passed TCP, QUIC and KCP transport,
-  each forwarding TCP and UDP; direct peer configuration excludes
-  inherited proxy environment variables.
-- AES-256-GCM and ChaCha20-Poly1305 Noise choices, authentic WSS/H2/H3
-  outer transports, optional inner Noise and X25519+ML-KEM-768 TLS group
-  tested. Incompatible paired cipher and classical-only TLS peer rejected.
-- UI default/visible/hidden pairing input, advanced defaults, safe editing,
-  both TUN addresses and MTU, native PTY (40/60 columns) verified.
-- TUN packet engine and explicit IPv4/IPv6 peer-route construction verified;
-  real Linux TUN device, systemd lifecycle and WAN path still require
-  two-host validation. No real DPI resistance claim is made.
+RC2 regression reproduced: a reverse native Mekrov TCP tunnel configured for
+8 stream slots lost seven established streams and repeatedly reconnected
+after three failed application health probes, matching the reported failure.
+Root cause: the carrier's authentication, forwarded data, probe dispatch and
+management API shared one admission queue. The authenticated server carrier
+also held a data slot for its full lifetime.
+
+RC3 changes and results:
+- Separate bounded auth, header, data, benchmark, TUN and management pools.
+  Rejection due to a full data quota does not tear down the carrier.
+- Additional native mux control check before resetting a link after failed
+  application probes, and capacity counters/diagnostic events.
+- At saturated 8-slot quota: native Mekrov TCP, QUIC and WSS each retained
+  all established flows, rejected overflow, kept management API responsive.
+- Full 512-session load: 60 seconds; 626,008,064 verified bytes each
+  direction; 28 excess connections rejected; zero carrier reconnections.
+  Management status API was repeatedly queried on both peers at full quota.
+- 33 top-level and 34 subtests passed (28.663 s); optional heavy-load test
+  separately passed above. go vet passed. Targeted race tests passed (22.756 s).
+- Existing pairing/wire protocol unchanged. Existing stream cap stays
+  configured; new defaults 1024, allowable 1–2048.
+- FRP integration regression uses the official binaries; prior TUN and
+  security features remain. Real VPS WAN and kernel TUN still require
+  validation; no claim of DPI invisibility or unconditional stability.

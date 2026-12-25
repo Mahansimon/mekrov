@@ -13,16 +13,26 @@
 Linux x86_64 with systemd. Run on both machines:
 
 ```bash
-curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https://github.com/Mahansimon/mekrov/releases/download/v0.2.0-rc2/Mekrov-0.2.0-rc2.sh -o mekrov.sh && echo 'af8ee8a09ff1b64aa68b2a3da3fbdf0883cd1bd25e66cf453cf8c0e1230cd059  mekrov.sh' | sha256sum -c - && sudo bash mekrov.sh
+curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https://github.com/Mahansimon/mekrov/releases/download/v0.2.0-rc3/Mekrov-0.2.0-rc3.sh -o mekrov.sh && echo 'fc78c4b4f168f884429a7557ae1aebcd91cb60073b400e29ea50aa63cf1e7111  mekrov.sh' | sha256sum -c - && sudo bash mekrov.sh
 ```
 
 **Offline:** Upload the same single-file installer from [Releases](https://github.com/Mahansimon/mekrov/releases), then run:
 
 ```bash
-sudo bash Mekrov-0.2.0-rc2.sh
+sudo bash Mekrov-0.2.0-rc3.sh
 ```
 
 Open the CLI again with `sudo mekrov`.
+
+## Upgrade from rc2
+
+The rc3 patch isolates the data-connection quota from health probes,
+authentication and management. Existing configurations and pairing remain
+compatible. Install on both endpoints, then restart the selected tunnel
+service on each endpoint from Manage Tunnels. Installation alone does not
+restart existing tunnels; the restart briefly interrupts the selected tunnel.
+Existing configured limits are preserved. New tunnels default to 1024 data
+streams; the local limit is configurable up to 2048 on each endpoint.
 
 ## Features
 
@@ -43,7 +53,7 @@ Create the listener, select the direction, protocol, transport, ports and advanc
 
 This is a pre-release. Local tests have passed; full systemd, kernel TUN and real WAN verification is still pending. No transport guarantees invisibility to DPI.
 
-- Listener: `sudo bash Mekrov-0.2.0-rc2.sh --test-iran`
-- Peer: `sudo bash Mekrov-0.2.0-rc2.sh --test-foreign`
+- Listener: `sudo bash Mekrov-0.2.0-rc3.sh --test-iran`
+- Peer: `sudo bash Mekrov-0.2.0-rc3.sh --test-foreign`
 
 See [build documentation](docs/BUILD.md) and [third-party notices](licenses/).
