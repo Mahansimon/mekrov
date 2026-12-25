@@ -29,3 +29,6 @@ require (
 	golang.org/x/crypto v0.61.0 // indirect
 	golang.org/x/text v0.45.0 // indirect
 )
+
+// MPL-2.0 yamux v0.1.2 with explicit caller-managed half-close and reset.
+replace github.com/hashicorp/yamux => ./third_party/yamux

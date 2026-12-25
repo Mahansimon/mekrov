@@ -857,8 +857,10 @@ func frpAdapterMenu() error {
 			opt(5, "✎", "Edit Configuration", "")
 			opt(6, "◇", "Pairing Link", "")
 			opt(7, "×", "Delete Selected", "")
+			opt(8, "↗", "Enable at Boot", "Start automatically after reboot")
+			opt(9, "↘", "Disable at Boot", "Do not stop the running service")
 			opt(0, "×", "Back", "")
-			a, e := choose("Select", "0", "0", "1", "2", "3", "4", "5", "6", "7")
+			a, e := choose("Select", "0", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9")
 			if e != nil {
 				return e
 			}
@@ -887,6 +889,18 @@ func frpAdapterMenu() error {
 				if e = frpShowPair(f); e != nil {
 					text(e.Error(), "red")
 				}
+				pause()
+			case "8":
+				if e = sys("enable", frpUnit(n)); e != nil {
+					return e
+				}
+				text("  Enabled at boot. Current service state unchanged.", "green")
+				pause()
+			case "9":
+				if e = sys("disable", frpUnit(n)); e != nil {
+					return e
+				}
+				text("  Disabled at boot. Current service state unchanged.", "green")
 				pause()
 			case "7":
 				if confirm("Delete this FRP instance only (backup retained)") {

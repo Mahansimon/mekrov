@@ -26,7 +26,7 @@ import (
 	"time"
 )
 
-const version = "0.2.0-rc4"
+const version = "0.2.0"
 const maxStreams = 2048
 const defaultMaxStreams = 1024
 
@@ -55,6 +55,7 @@ type Config struct {
 	KeyPEM            string     `json:"keyPEM,omitempty"`
 	MaxStreams        int        `json:"maxStreams"`
 	CapacityMode      string     `json:"capacityMode,omitempty"`
+	FairRateMbps      int        `json:"fairRateMbps,omitempty"`
 	ConnectTimeoutSec int        `json:"connectTimeoutSec,omitempty"`
 	HealthIntervalSec int        `json:"healthIntervalSec,omitempty"`
 	HealthTimeoutSec  int        `json:"healthTimeoutSec,omitempty"`
@@ -183,6 +184,9 @@ func (c Config) Validate() error {
 	}
 	if c.TLSHybridOnly && !hasTLSCarrier(c) {
 		return errors.New("TLS hybrid key exchange requires a TLS carrier")
+	}
+	if c.FairRateMbps < 0 || c.FairRateMbps > 100000 || (c.FairRateMbps > 0 && c.Mode != "tcp") {
+		return errors.New("fair traffic rate must be 0 (unlimited) or 1–100000 Mbps for TCP")
 	}
 	if c.CapacityMode != "" && c.CapacityMode != "auto" && c.CapacityMode != "fixed" {
 		return errors.New("invalid capacity mode")

@@ -7,3 +7,7 @@
 /src/mekrov
 /release/
 /frp/
+
+# Published upstream yamux test fixtures (not runtime credentials).
+!src/third_party/yamux/testdata/cert.pem
+!src/third_party/yamux/testdata/key.pem

@@ -1,0 +1,260 @@
+package main
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func releaseFixture(ver string, payload []byte) (updateRelease, []byte) {
+	tag := "v" + ver
+	name := "Mekrov-" + ver + ".sh"
+	sum := fmt.Sprintf("%x  %s\n", sha256.Sum256(payload), name)
+	return updateRelease{
+		Tag: tag,
+		Assets: []updateAsset{
+			{Name: name, URL: updateReleaseURL + tag + "/" + name, State: "uploaded", Size: int64(len(payload)), Digest: fmt.Sprintf("sha256:%x", sha256.Sum256(payload))},
+			{Name: "SHA256SUMS", URL: updateReleaseURL + tag + "/SHA256SUMS", State: "uploaded", Size: int64(len(sum)), Digest: fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(sum)))},
+		},
+	}, []byte(sum)
+}
+
+type updaterTransport func(*http.Request) (*http.Response, error)
+
+func (f updaterTransport) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
+func updaterMock(r updateRelease, sums, payload []byte) *http.Client {
+	return &http.Client{Transport: updaterTransport(func(req *http.Request) (*http.Response, error) {
+		var b []byte
+		switch req.URL.String() {
+		case updateLatestURL:
+			b, _ = json.Marshal(r)
+		case r.Assets[0].URL:
+			b = payload
+		case r.Assets[1].URL:
+			b = sums
+		default:
+			return &http.Response{StatusCode: 404, Body: io.NopCloser(strings.NewReader("")), ContentLength: 0, Header: http.Header{}}, nil
+		}
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(string(b))), ContentLength: int64(len(b)), Header: http.Header{}}, nil
+	})}
+}
+func TestUpdateStableVersionAndMetadata(t *testing.T) {
+	r, _ := releaseFixture("0.2.0", []byte("package"))
+	for _, tc := range []struct {
+		cur string
+		new bool
+	}{
+		{"0.2.0-rc4", true}, {"0.1.99", true}, {"0.2.0", false}, {"0.2.1", false}, {"1.0.0-rc1", false},
+	} {
+		got, e := selectStableUpdate(r, tc.cur)
+		if e != nil || (got != nil) != tc.new {
+			t.Fatalf("%s: %v %v", tc.cur, got, e)
+		}
+	}
+	for _, mutate := range []func(*updateRelease){
+		func(r *updateRelease) { r.Prerelease = true },
+		func(r *updateRelease) { r.Draft = true },
+		func(r *updateRelease) { r.Tag = "v0.2.0-rc4" },
+		func(r *updateRelease) { r.Assets[0].URL = "https://attacker.invalid/installer.sh" },
+		func(r *updateRelease) { r.Assets[0].Size = updateMaxBundle + 1 },
+		func(r *updateRelease) { r.Assets[0].State = "new" },
+		func(r *updateRelease) { r.Assets = append(r.Assets, r.Assets[0]) },
+		func(r *updateRelease) { r.Assets = r.Assets[:1] },
+	} {
+		r, _ := releaseFixture("0.2.0", []byte("package"))
+		mutate(&r)
+		if _, e := selectStableUpdate(r, "0.1.0"); e == nil {
+			t.Fatal("unexpected unsafe release accepted")
+		}
+	}
+}
+func TestUpdateDownloadChecks(t *testing.T) {
+	payload := []byte("#!/bin/bash\nexit 0\n")
+	rel, sums := releaseFixture("0.2.0", payload)
+	hc := updaterMock(rel, sums, payload)
+	ctx := context.Background()
+	s, e := latestStable(ctx, hc, updateLatestURL, "0.2.0-rc4")
+	if e != nil || s == nil {
+		t.Fatalf("metadata: %v", e)
+	}
+	out := filepath.Join(t.TempDir(), "package.sh")
+	if e = fetchStableBundle(ctx, hc, s, out); e != nil {
+		t.Fatal(e)
+	}
+	if b, e := os.ReadFile(out); e != nil || string(b) != string(payload) {
+		t.Fatalf("payload: %q %v", b, e)
+	}
+	// Match exact filename, never another asset or duplicate hash.
+	if _, e = exactReleaseHash(append(append([]byte{}, sums...), sums...), s.bundle.Name); e == nil {
+		t.Fatal("duplicate hash accepted")
+	}
+	if _, e = exactReleaseHash(sums, "other.sh"); e == nil {
+		t.Fatal("wrong filename accepted")
+	}
+	for _, bad := range [][]byte{[]byte(strings.Repeat("x", len(payload))), payload[:len(payload)-1], append(append([]byte{}, payload...), byte('x'))} {
+		p := filepath.Join(t.TempDir(), "package.sh")
+		if e = fetchStableBundle(ctx, updaterMock(rel, sums, bad), s, p); e == nil {
+			t.Fatal("bad bundle accepted")
+		}
+		if _, e = os.Stat(p); !os.IsNotExist(e) {
+			t.Fatal("failed download left file")
+		}
+	}
+	badSums := append(append([]byte{}, sums...), byte('x'))
+	if e = fetchStableBundle(ctx, updaterMock(rel, badSums, payload), s, filepath.Join(t.TempDir(), "bad.sh")); e == nil {
+		t.Fatal("incorrect SHA256SUMS asset accepted")
+	}
+	// Asset digest mismatch even when checksums file and package agree.
+	s.bundle.Digest = "sha256:" + strings.Repeat("0", 64)
+	if e = fetchStableBundle(ctx, hc, s, filepath.Join(t.TempDir(), "bad.sh")); e == nil {
+		t.Fatal("asset digest disagreement accepted")
+	}
+}
+func TestUpdateVerifyVersionAndRedirect(t *testing.T) {
+	for _, tc := range []struct {
+		url     string
+		allowed bool
+	}{
+		{"https://release-assets.githubusercontent.com/a", true},
+		{"https://objects.githubusercontent.com/a", true},
+		{"http://github.com/a", false}, {"https://github.com.evil.invalid/a", false}, {"https://github.com:123/a", false}, {"https://foo@github.com/a", false},
+	} {
+		req, e := http.NewRequest("GET", tc.url, nil)
+		if e != nil {
+			t.Fatal(e)
+		}
+		if (updateRedirect(req, nil) == nil) != tc.allowed {
+			t.Fatalf("redirect %s", tc.url)
+		}
+	}
+	p := filepath.Join(t.TempDir(), "package.sh")
+	script := "#!/bin/bash\nprintf 'Mekrov 0.2.0\\n0.72.1\\nAll payload and component checksums verified.\\n'\n"
+	if e := os.WriteFile(p, []byte(script), 0600); e != nil {
+		t.Fatal(e)
+	}
+	if e := verifyDownloadedInstaller(context.Background(), p, "0.2.0"); e != nil {
+		t.Fatal(e)
+	}
+	if e := verifyDownloadedInstaller(context.Background(), p, "0.3.0"); e == nil {
+		t.Fatal("wrong installer version accepted")
+	}
+}
+func writeBundleFixture(t *testing.T, dir, marker string, manifest bool) {
+	t.Helper()
+	if e := os.Mkdir(dir, 0755); e != nil {
+		t.Fatal(e)
+	}
+	for _, name := range []string{"mekrov", "frpc", "frps"} {
+		if e := os.WriteFile(filepath.Join(dir, name), []byte(marker+" "+name), 0755); e != nil {
+			t.Fatal(e)
+		}
+	}
+	mark := fmt.Sprintf("%x\n", sha256.Sum256([]byte(marker)))
+	if e := os.WriteFile(filepath.Join(dir, updateMarker), []byte(mark), 0600); e != nil {
+		t.Fatal(e)
+	}
+	if e := os.Mkdir(filepath.Join(dir, "licenses"), 0755); e != nil {
+		t.Fatal(e)
+	}
+	if e := os.WriteFile(filepath.Join(dir, "licenses", "LICENSE"), []byte(marker), 0644); e != nil {
+		t.Fatal(e)
+	}
+	if manifest {
+		owner := uint32(os.Geteuid())
+		if e := ensureBundleManifest(dir, owner, true); e != nil {
+			t.Fatal(e)
+		}
+	}
+}
+func TestUpdateAtomicSwapAndRollback(t *testing.T) {
+	root := t.TempDir()
+	owner := uint32(os.Geteuid())
+	dest, stage, previous := filepath.Join(root, "mekrov"), filepath.Join(root, "stage"), filepath.Join(root, "previous")
+	writeBundleFixture(t, dest, "old", false)
+	oldFile, e := os.Stat(filepath.Join(dest, "mekrov"))
+	if e != nil {
+		t.Fatal(e)
+	}
+	writeBundleFixture(t, stage, "new", true)
+	if e = installBundleSwap(dest, stage, previous, owner); e != nil {
+		t.Fatal(e)
+	}
+	for _, x := range []struct{ path, value string }{{dest, "new mekrov"}, {previous, "old mekrov"}} {
+		b, e := os.ReadFile(filepath.Join(x.path, "mekrov"))
+		if e != nil || string(b) != x.value {
+			t.Fatalf("%s: %q %v", x.path, b, e)
+		}
+	}
+	prior, e := os.Stat(filepath.Join(previous, "mekrov"))
+	if e != nil || !os.SameFile(oldFile, prior) {
+		t.Fatal("old executable inode not retained")
+	}
+	dir, e := os.Stat(previous)
+	if e != nil || dir.Mode().Perm()&0001 == 0 {
+		t.Fatal("previous bundle directory unusable by service")
+	}
+	if e = rollbackBundleSwap(dest, previous, owner); e != nil {
+		t.Fatal(e)
+	}
+	b, e := os.ReadFile(filepath.Join(dest, "mekrov"))
+	if e != nil || string(b) != "old mekrov" {
+		t.Fatal("rollback failed")
+	}
+	// An invalid replacement must preserve both current and previous bundles.
+	writeBundleFixture(t, stage, "third", true)
+	if e = os.WriteFile(filepath.Join(stage, "frpc"), []byte("tampered"), 0755); e != nil {
+		t.Fatal(e)
+	}
+	if e = installBundleSwap(dest, stage, previous, owner); e == nil {
+		t.Fatal("tampered stage accepted")
+	}
+	b, e = os.ReadFile(filepath.Join(dest, "mekrov"))
+	if e != nil || string(b) != "old mekrov" {
+		t.Fatal("current bundle changed on invalid stage")
+	}
+	b, e = os.ReadFile(filepath.Join(previous, "mekrov"))
+	if e != nil || string(b) != "new mekrov" {
+		t.Fatal("previous bundle changed on invalid stage")
+	}
+	// Also verify subsequent correct replacement retains latest old generation.
+	if e = os.RemoveAll(stage); e != nil {
+		t.Fatal(e)
+	}
+	writeBundleFixture(t, stage, "third", true)
+	if e = installBundleSwap(dest, stage, previous, owner); e != nil {
+		t.Fatal(e)
+	}
+	b, e = os.ReadFile(filepath.Join(previous, "mekrov"))
+	if e != nil || string(b) != "old mekrov" {
+		t.Fatal("a second update did not retain the immediate prior generation")
+	}
+}
+func TestUpdateFirstInstallAndRefuseSymlink(t *testing.T) {
+	root := t.TempDir()
+	owner := uint32(os.Geteuid())
+	dest, stage, previous := filepath.Join(root, "mekrov"), filepath.Join(root, "stage"), filepath.Join(root, "previous")
+	writeBundleFixture(t, stage, "new", true)
+	if e := installBundleSwap(dest, stage, previous, owner); e != nil {
+		t.Fatal(e)
+	}
+	if _, e := os.Stat(previous); !os.IsNotExist(e) {
+		t.Fatal("unexpected previous bundle on first install")
+	}
+	writeBundleFixture(t, stage, "next", true)
+	if e := os.Remove(filepath.Join(stage, "frpc")); e != nil {
+		t.Fatal(e)
+	}
+	if e := os.Symlink(filepath.Join(dest, "frpc"), filepath.Join(stage, "frpc")); e != nil {
+		t.Fatal(e)
+	}
+	if e := installBundleSwap(dest, stage, previous, owner); e == nil {
+		t.Fatal("stage symlink accepted")
+	}
+}

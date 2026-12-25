@@ -7,7 +7,6 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"fmt"
-	"io"
 	"net"
 	"sync"
 	"time"
@@ -148,19 +147,7 @@ func (p *localForwarder) tcpLoop() {
 					return
 				}
 				defer p.untrack(b)
-				done := make(chan struct{}, 2)
-				f := func(dst, src net.Conn) { io.Copy(dst, src); closeWrite(dst); done <- struct{}{} }
-				go f(a, b)
-				go f(b, a)
-				select {
-				case <-done:
-				case <-p.ctx.Done():
-				}
-				select {
-				case <-done:
-				case <-p.ctx.Done():
-				case <-time.After(15 * time.Second):
-				}
+				runBridge(p.ctx, a, b, bridgeDirection{}, bridgeDirection{}, tcpHalfCloseIdle)
 			}()
 		} else {
 			a.Close()

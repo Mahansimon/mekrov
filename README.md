@@ -4,61 +4,49 @@
 
 **Independent encrypted tunnel engine · Linux CLI**
 
-[فارسی](README.fa.md) · [Releases](https://github.com/Mahansimon/mekrov/releases)
+[فارسی](README.fa.md) · [Download](https://github.com/Mahansimon/mekrov/releases/latest) · [Build guide](docs/BUILD.md)
 
 </div>
 
 ## Install
 
-Linux x86_64 with systemd. Run on both machines:
+Linux x86_64 · systemd · run on both servers:
 
 ```bash
-curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https://github.com/Mahansimon/mekrov/releases/download/v0.2.0-rc4/Mekrov-0.2.0-rc4.sh -o mekrov.sh && echo 'a8fcb5fe86cf23b05761242c1e3c8b839b8ab6eabb51d0c9e4aecb3dda5fa60e  mekrov.sh' | sha256sum -c - && sudo bash mekrov.sh
+curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https://github.com/Mahansimon/mekrov/releases/download/v0.2.0/Mekrov-0.2.0.sh -o mekrov.sh && echo '56de5da45f2cf008f6258008c835aa86112d925b01e05be179b8441e6575776f  mekrov.sh' | sha256sum -c - && sudo bash mekrov.sh
 ```
 
-**Offline:** Upload the same single-file installer from [Releases](https://github.com/Mahansimon/mekrov/releases), then run:
+**Offline:** download [Mekrov-0.2.0.sh](https://github.com/Mahansimon/mekrov/releases/download/v0.2.0/Mekrov-0.2.0.sh), upload the single file and run:
 
 ```bash
-sudo bash Mekrov-0.2.0-rc4.sh
+sudo bash Mekrov-0.2.0.sh
 ```
 
-Open the CLI again with `sudo mekrov`.
+To open Mekrov again: `sudo mekrov`.
 
-## Adaptive capacity and upgrade
+## Connect
 
-The rc4 patch retains separate data, health and management admission. AUTO
-capacity measures available RAM (including applicable cgroup-v2 limits and
-finite Go memory budget), CPU and process file descriptors. It raises capacity
-in bounded steps when resources allow and pauses new admissions under serious
-pressure without evicting active connections. The 8192-flow safety rail is
-not a guaranteed server capacity. A fixed quota is still selectable.
+1. **Create Server**: choose direction, transport, control port and published/backend port. Advanced fields allow Enter to retain defaults.
+2. **Create Client**: import the private pairing link generated on the server.
+3. **Manage Tunnels**: view connection state, live logs and configuration; start, stop, restart, edit or remove.
 
-Existing rc3 configs without an explicit capacity policy automatically use
-AUTO. Install on **both** hosts, then restart the selected tunnel services
-from Manage Tunnels. No configuration removal or new pairing is required.
-Restart briefly interrupts the selected tunnel. Installation alone does not
-restart existing tunnels.
+Choose **Smart Auto** during creation to configure multiple carriers. Smart Tunneling compares live route quality and selects a healthy carrier for new connections; existing TCP flows cannot be guaranteed to survive a carrier failure. A single-carrier tunnel has no alternate route.
+
+Keep pairing links private. Open only required ports.
 
 ## Features
 
-- Direct / reverse TCP and UDP port forwarding; one-link pairing.
-- Mekrov TCP: Noise NKpsk0, X25519, authenticated ChaCha20-Poly1305 or AES-256-GCM records.
-- TCP/TLS, WSS, HTTP/2, HTTP/3, QUIC, DTLS and KCP; optional additional Noise encryption within genuine web transports.
-- Optional required hybrid X25519+ML-KEM-768 TLS key exchange; no classical-only fallback on selected TLS carriers.
-- Smart transport selection, gaming profiles, benchmark, private IPv4/IPv6 TUN forwarding.
-- FRP adapter, advanced creation and editing, live connection state, failure diagnostics and rollback.
+- Native direct/reverse TCP and UDP forwarding, with one-link pairing.
+- Mekrov TCP, TCP/TLS, WSS, HTTP/2, HTTP/3, QUIC, DTLS and KCP; Smart Tunneling, gaming profiles, TUN and FRP.
+- Authenticated Noise encryption and optional TLS hybrid key exchange on supported carriers.
+- Resource-aware AUTO admission; measured RAM, CPU and descriptor headroom. Optional per-direction shared TCP bandwidth limit.
+- Live analytics and sampled history for native tunnels, diagnostics, peer recovery and encrypted portable configuration backup (native/TUN/FRP).
+- Built-in stable-release update, verified offline installer and local binary rollback.
 
-## Pairing
+## Update
 
-Create the listener, select the direction, protocol, transport, ports and advanced options; press Enter to retain defaults. On the peer import the private pairing link. Changes to shared security or endpoint settings require a fresh pairing link on the peer.
+Open `sudo mekrov` → **Update**. The updater checks the latest stable GitHub release and verifies the download. An offline update uses the same installer file. Installation does not restart active tunnels. A selected service must be restarted to load the new binary; restarting an individual tunnel briefly interrupts that tunnel. No new pairing is required for unchanged settings.
 
-**Keep pairing links private.** They include credentials. Open only required ports.
+AUTO capacity depends on both hosts' free resources. Established data flows are not evicted by the capacity controller. No claim is made that every server can hold 8192 flows or that every network path can remain continuously available.
 
-## Verification
-
-This is a pre-release. Local tests have passed; full systemd, kernel TUN and real WAN verification is still pending. No transport guarantees invisibility to DPI.
-
-- Listener: `sudo bash Mekrov-0.2.0-rc4.sh --test-iran`
-- Peer: `sudo bash Mekrov-0.2.0-rc4.sh --test-foreign`
-
-See [build documentation](docs/BUILD.md) and [third-party notices](licenses/).
+See [build and test notes](docs/BUILD.md) and [third-party licenses](licenses/).

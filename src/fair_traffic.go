@@ -1,0 +1,62 @@
+package main
+
+import (
+	"context"
+	"time"
+)
+
+// fairPacer shapes the aggregate payload rate in one direction. Every
+// backlogged stream submits at most one bounded chunk at a time; the turn
+// channel queues blocked writers, and is released BEFORE any potentially
+// slow socket write. No queue of payload copies and no per-user identity.
+type fairPacer struct {
+	turn           chan struct{}
+	next           time.Time // accessed only while holding turn
+	bytesPerSecond int64
+}
+
+func newFairPacer(mbps int) *fairPacer {
+	if mbps <= 0 {
+		return nil
+	}
+	return &fairPacer{turn: make(chan struct{}, 1), bytesPerSecond: int64(mbps) * 1000000 / 8}
+}
+
+const fairChunk = 16 * 1024
+
+func (p *fairPacer) wait(ctx context.Context, n int) error {
+	if p == nil || n <= 0 {
+		return ctx.Err()
+	}
+	// Get a turn without holding application writes or reads behind a blocked socket.
+	select {
+	case p.turn <- struct{}{}:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	defer func() { <-p.turn }()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	now := time.Now()
+	// Bound idle-time burst to four chunks. This also lets high-rate pacing
+	// absorb scheduler timer overshoot without unlimited catch-up bursts.
+	burst := time.Duration(int64(time.Second) * 4 * fairChunk / p.bytesPerSecond)
+	earliest := now.Add(-burst)
+	if p.next.Before(earliest) {
+		p.next = earliest
+	}
+	duration := time.Duration(int64(time.Second) * int64(n) / p.bytesPerSecond)
+	target := p.next.Add(duration)
+	if delay := time.Until(target); delay > 0 {
+		timer := time.NewTimer(delay)
+		defer timer.Stop()
+		select {
+		case <-timer.C:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	p.next = target
+	return nil
+}

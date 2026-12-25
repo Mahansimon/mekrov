@@ -162,6 +162,13 @@ func hasRoute(c Config, names ...string) bool {
 func showAdvancedSummary(c Config) {
 	heading("ADVANCED SETTINGS")
 	fmt.Printf("  Profile: %s · Capacity: %s · Stream limit: %d (starting value in auto mode)\n", c.Profile, capacityMode(c), c.MaxStreams)
+	if c.Mode == "tcp" {
+		if c.FairRateMbps == 0 {
+			text("  Fair traffic: off (uncapped)", "dim")
+		} else {
+			fmt.Printf("  Fair traffic: %d Mbps per direction (local shared limit)\n", c.FairRateMbps)
+		}
+	}
 	fmt.Printf("  Connection timeout: %ds · Keepalive: %ds\n", seconds(connectTimeout(c)), seconds(keepalivePeriod(c)))
 	fmt.Printf("  Health interval / timeout: %ds / %ds\n", seconds(healthInterval(c)), seconds(healthTimeout(c)))
 	if c.Role == "server" {
@@ -211,6 +218,14 @@ func editLocalSettings(c *Config) error {
 	c.MaxStreams, e = promptInt(label, c.MaxStreams, 1, maxStreams)
 	if e != nil {
 		return e
+	}
+	if c.Mode == "tcp" {
+		text("  Optional shared TCP bandwidth limit per direction.", "dim")
+		text("  Backlogged connections share it; 0 = uncapped.", "dim")
+		c.FairRateMbps, e = promptInt("Fair traffic limit (Mbps)", c.FairRateMbps, 0, 100000)
+		if e != nil {
+			return e
+		}
 	}
 	for _, setting := range []struct {
 		label               string
@@ -450,6 +465,10 @@ func editServerConnection(c *Config) error {
 	}
 	if c.Mode != prevMode {
 		text("  Mode changed: select a new compatible transport.", "gold")
+		if c.Mode != "tcp" && c.FairRateMbps != 0 {
+			c.FairRateMbps = 0
+			text("  TCP fair traffic limit does not apply to this mode.", "dim")
+		}
 	}
 	replace := c.Mode != prevMode
 	if !replace {
@@ -599,6 +618,9 @@ func editCoreTunnel(n string) error {
 				return errors.New("new pair has a different name; use Create Client instead")
 			}
 			c.Profile, c.MaxStreams, c.CapacityMode = old.Profile, old.MaxStreams, old.CapacityMode
+			if c.Mode == "tcp" {
+				c.FairRateMbps = old.FairRateMbps
+			}
 			c.ConnectTimeoutSec, c.KeepaliveSec = old.ConnectTimeoutSec, old.KeepaliveSec
 			c.HealthIntervalSec, c.HealthTimeoutSec = old.HealthIntervalSec, old.HealthTimeoutSec
 			c.PublishHost, c.TargetHost = old.PublishHost, old.TargetHost

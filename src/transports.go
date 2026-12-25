@@ -94,6 +94,7 @@ type quicStream struct{ *quic.Stream }
 
 func (s quicStream) Close() error      { s.CancelRead(0); return s.Stream.Close() }
 func (s quicStream) CloseWrite() error { return s.Stream.Close() }
+func (s quicStream) Reset() error      { s.CancelRead(0); s.CancelWrite(0); return nil }
 
 type quicSession struct {
 	conn      *quic.Conn

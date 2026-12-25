@@ -1,26 +1,41 @@
-Mekrov 0.2.0-rc4 — adaptive admission, local verification
-
-- Native core retains rc3's isolated control, auth, health, TUN and
-  management pools. AUTO admission independently measures memory, FD
-  and CPU headroom. New admission is paused under sustained pressure;
-  there is no capacity-driven eviction of established connections.
-- Resource simulation with 2 GiB and 3 GiB total memory, 75% available:
-  initial estimated admission budgets 1280 and 2048, respectively.
-  Existing flows were retained when available memory was reduced.
-- End-to-end native Mekrov TCP loopback, starting quota 512: 1024
-  actual simultaneous sessions for 60 s; 501,219,328 verified bytes in
-  each direction; effective quota grew to 1250; management stayed
-  responsive, zero carrier reconnections.
-- Constrained Go-runtime pressure test, GOMAXPROCS=2 and GOMEMLIMIT=1400MiB
-  (soft limit, not a Linux cgroup enforcement): 2048 actual simultaneous
-  forwarded TCP sessions held for 60 s, 954,476,544 verified bytes each
-  direction, zero carrier reconnections; effective quota adjusted to 2584
-  under measured resource headroom. Management checked every 5 s on both peers.
-  This was a local same-process two-endpoint test, NOT actual user VPS hardware.
-- Unit tests cover dynamic growth, resource pressure, fixed mode, unavailable
-  resource samples, concurrent slot accounting and legacy-config migration.
-- Core regression, FRP official-binary matrix, UI and prior capacity tests
-  preserved. Targeted race checks and go vet passed.
-- Auto implementation safety rail: 8192 flows, heavily resource-dependent;
-  no claim of guaranteed 8192 capacity or zero downtime. FRP sidecar has
-  separate resource behavior. Real TUN, systemd and WAN tests remain pending.
+Mekrov 0.2.0 — local release verification
+========================================
+- 65 top-level regression tests and 36 subtests passed with the Go race
+  detector enabled; go vet passed. Opt-in 2048-connection and endurance
+  checks were run separately. The legacy optional 512-flow long test was
+  not repeated in this release.
+- Native TCP half-close: previously failing response after 17 seconds
+  arrived intact. Sustained activity extends the inactivity window; an
+  abandoned flow is reset without closing the carrier. TUN TCP forwarding
+  shares this lifecycle. Upstream yamux test suite also passed.
+- Fair TCP pacing: repeated four-flow tests delivered 524,288 bytes in
+  each direction under an 8 Mbps local cap, with fair queued progress.
+  This is shared per-direction payload pacing, not per-user identity.
+- Smart recovery tests verify that actual recent inbound traffic or a
+  successful native probe prevents unnecessary carrier reset. True
+  connectivity failures still trigger reconnection.
+- Peak: 2048 simultaneous forwarded TCP sessions held for 60 seconds,
+  with 929,138,688 verified bytes each direction and no carrier reconnect.
+  Both management interfaces stayed responsive; starting quota 512
+  expanded adaptively, final 2576/2576. GOMAXPROCS=2 and GOMEMLIMIT=1400MiB
+  limited Go execution (soft memory budget, not enforced OS memory cap).
+- Endurance: 100 simultaneous verified sessions held 60 seconds while
+  29 short-lived connections joined and departed. 244,334,592 verified
+  bytes per direction; all data slots released and no carrier reconnect.
+  A 24-hour test was not performed, per operator direction.
+- Backup: native, TUN and official FRP configs, encryption/authentication,
+  wrong passwords, tamper, unsafe paths, collision and staged rollback
+  tested. Unit registration simulated; no production host modified.
+- Analytics: real native forwarding via actual management handler;
+  byte-delta samples, restart/gap handling, privacy and bounded history.
+- Update: stable metadata and download checksum/size/digest checks,
+  version comparisons, malicious metadata/redirect rejection and
+  actual Linux atomic directory exchange/rollback tested on temp paths.
+- CLI: actual PTY at 32/40/48 columns, native command prompts and preserved
+  numeric options; live 24-session local measurement rendered real rates.
+- Six FRP native binary integration cases (TCP, QUIC, KCP × TCP/UDP)
+  passed. The TUN packet/forwarding engine passed local tests.
+- Installer payload integrity and actual Mekrov/FRP version outputs
+  verified. Kernel TUN, production systemd activation and actual two-VPS
+  WAN behavior require validation on those hosts. No guarantee of
+  uninterrupted operation or a particular maximum session count.

@@ -83,7 +83,7 @@ func TestUIDefaultAdvancedDoesNotChangeConfig(t *testing.T) {
 	}
 	// Editing every local field and pressing Enter must not restart merely
 	// because optional effective-default fields have been serialized.
-	uiInput(t, strings.Repeat("\n", 9), func() {
+	uiInput(t, strings.Repeat("\n", 10), func() {
 		if e := editLocalSettings(&c); e != nil {
 			t.Fatal(e)
 		}
@@ -107,12 +107,12 @@ func TestUILocalClientSettingsPreserveWire(t *testing.T) {
 		t.Fatal(e)
 	}
 	before := c
-	uiInput(t, "2\n2\n120\n15\n4\n3\n4\n127.0.0.2\n3001\n", func() {
+	uiInput(t, "2\n2\n120\n200\n15\n4\n3\n4\n127.0.0.2\n3001\n", func() {
 		if e := editLocalSettings(&c); e != nil {
 			t.Fatal(e)
 		}
 	})
-	if c.Profile != "gaming" || c.CapacityMode != "fixed" || c.MaxStreams != 120 || c.ConnectTimeoutSec != 15 || c.KeepaliveSec != 4 || c.HealthIntervalSec != 3 || c.HealthTimeoutSec != 4 || c.TargetHost != "127.0.0.2" || c.TargetPort != 3001 {
+	if c.Profile != "gaming" || c.CapacityMode != "fixed" || c.MaxStreams != 120 || c.FairRateMbps != 200 || c.ConnectTimeoutSec != 15 || c.KeepaliveSec != 4 || c.HealthIntervalSec != 3 || c.HealthTimeoutSec != 4 || c.TargetHost != "127.0.0.2" || c.TargetPort != 3001 {
 		t.Fatal("local defaults/customization not applied")
 	}
 	if c.Token != before.Token || c.NoisePublic != before.NoisePublic || c.NoiseCipher != before.NoiseCipher || !reflect.DeepEqual(c.Endpoints, before.Endpoints) || c.PrivacyPadding != before.PrivacyPadding {

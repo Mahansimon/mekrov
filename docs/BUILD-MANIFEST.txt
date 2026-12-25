@@ -1,10 +1,12 @@
-../../mekrov-adaptive-release/payload/mekrov: go1.27.5
+mekrov: go1.27.5
 	path	mekrov.local/engine
-	mod	mekrov.local/engine	(devel)	
+	mod	mekrov.local/engine	(devel)
 	dep	github.com/coder/websocket	v1.8.17	h1:nA5x7JVYEZI8GU0EG97skw9fhLA7pmsODOSM8En1JdU=
 	dep	github.com/emmansun/gmsm	v0.45.5	h1:Y7sM6hcQgppGKNvWGHcGXPI0xKxU98ktxvPJ7h6XSRc=
 	dep	github.com/flynn/noise	v1.1.0	h1:KjPQoQCEFdZDiP03phOvGi11+SVVhBG2wOWAorLsstg=
-	dep	github.com/hashicorp/yamux	v0.1.2	h1:XtB8kyFOyHXYVFnwT5C3+Bdo8gArse7j2AQ0DA0Uey8=
+	dep	github.com/hashicorp/yamux	v0.1.2
+	=>	./third_party/yamux	(devel)
+
 	dep	github.com/juju/ratelimit	v1.0.2	h1:sRxmtRiajbvrcLQT7S+JbqU0ntsb9W2yhSdNN8tWfaI=
 	dep	github.com/klauspost/cpuid/v2	v2.4.2	h1:xRw7IZEsAgVCp6trS/DgWbTAqpixhmywgVgBjYGg1bQ=
 	dep	github.com/klauspost/reedsolomon	v1.14.2	h1:SafJYwpBBQBI6amHUygcjxZjXeN2HpiENHQDwuPWCCQ=

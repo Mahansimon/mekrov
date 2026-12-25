@@ -51,6 +51,8 @@ type Stats struct {
 	CapacityFDUsed    uint64       `json:"capacity_fd_used,omitempty"`
 	CapacityFDLimit   uint64       `json:"capacity_fd_limit,omitempty"`
 	CapacityCPU       float64      `json:"capacity_cpu_pct,omitempty"`
+	FairRateMbps      int          `json:"fair_rate_mbps,omitempty"`
+	RecoveryPreserved uint64       `json:"recovery_preserved,omitempty"`
 	Total             uint64       `json:"total_connections"`
 	Upload            uint64       `json:"upload_bytes"`
 	Download          uint64       `json:"download_bytes"`
@@ -78,6 +80,7 @@ type link struct {
 	online       bool
 	pings        map[uint64]chan time.Time
 	seq          atomic.Uint64
+	lastInbound  atomic.Int64 // monotonic elapsed nanoseconds since engine start
 }
 
 func (l *link) state() RouteState {
@@ -153,6 +156,8 @@ type Engine struct {
 	connections                      atomic.Int64
 	total, up, down, drops, switches atomic.Uint64
 	gate                             *adaptiveGate
+	fairUp, fairDown                 *fairPacer
+	recoveryPreserved                atomic.Uint64
 	authSem                          chan struct{}
 	headerSem                        chan struct{}
 	apiSem                           chan struct{}
@@ -174,7 +179,7 @@ func NewEngine(c Config) (*Engine, error) {
 		return nil, e
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	return &Engine{c: c, ctx: ctx, cancel: cancel, started: time.Now(), links: map[string]*link{}, errors: map[string]string{}, peerEvents: map[string]peerHistory{}, gate: newAdaptiveGate(c), authSem: make(chan struct{}, 32), headerSem: make(chan struct{}, max(64, min(c.MaxStreams+16, 512))), apiSem: make(chan struct{}, 16), benchSem: make(chan struct{}, 2), tunSem: make(chan struct{}, 16), flows: map[string]*udpFlow{}, lookup: map[udpKey]*udpFlow{}, remote: map[udpKey]*remoteFlow{}}, nil
+	return &Engine{c: c, ctx: ctx, cancel: cancel, started: time.Now(), links: map[string]*link{}, errors: map[string]string{}, peerEvents: map[string]peerHistory{}, gate: newAdaptiveGate(c), fairUp: newFairPacer(c.FairRateMbps), fairDown: newFairPacer(c.FairRateMbps), authSem: make(chan struct{}, 32), headerSem: make(chan struct{}, max(64, min(c.MaxStreams+16, 512))), apiSem: make(chan struct{}, 16), benchSem: make(chan struct{}, 2), tunSem: make(chan struct{}, 16), flows: map[string]*udpFlow{}, lookup: map[udpKey]*udpFlow{}, remote: map[udpKey]*remoteFlow{}}, nil
 }
 func (e *Engine) listenerSide() bool {
 	return e.c.Mode != "tun" && (e.c.Role == "server" && e.c.Direction == "reverse" || e.c.Role == "client" && e.c.Direction == "direct")
@@ -485,28 +490,37 @@ func (e *Engine) probeLoop(ctx context.Context, l *link) {
 		}
 		l.mu.Unlock()
 		if fail >= 3 {
-			// A congested or older peer can reject application probe streams while
-			// the authenticated multiplexed connection itself remains healthy.
-			// Native yamux control frames are not subject to stream admission.
-			if y, ok := l.s.(*yamSession); ok && ctx.Err() == nil {
-				if _, muxErr := y.Session.Ping(); muxErr == nil {
-					e.recordError(l.ep.Transport, "Application health probe delayed; authenticated mux control responded, keeping peer connected")
-					fail = 0
-					continue
-				} else {
-					err = muxErr
+			// Recent authenticated inbound payload is positive carrier evidence;
+			// do not reset every active stream solely due to a delayed probe.
+			if e.recentInbound(l) && ctx.Err() == nil {
+				e.recoveryPreserved.Add(1)
+				e.recordError(l.ep.Transport, "Application health probe delayed; authenticated inbound traffic is active, keeping peer connected")
+				fail = 0
+			} else {
+				// A congested or older peer can reject application probe streams while
+				// the authenticated multiplexed connection itself remains healthy.
+				// Native yamux control frames are not subject to stream admission.
+				if y, ok := l.s.(*yamSession); ok && ctx.Err() == nil {
+					if _, muxErr := y.Session.Ping(); muxErr == nil {
+						e.recoveryPreserved.Add(1)
+						e.recordError(l.ep.Transport, "Application health probe delayed; authenticated mux control responded, keeping peer connected")
+						fail = 0
+						continue
+					} else {
+						err = muxErr
+					}
 				}
-			}
-			if ctx.Err() != nil {
+				if ctx.Err() != nil {
+					return
+				}
+				reason := "peer connection closed after three health probes failed: " + cleanPeerError(e.c, err.Error())
+				l.mu.Lock()
+				l.closeReason = reason
+				l.mu.Unlock()
+				e.recordError(l.ep.Transport, reason)
+				l.s.Close()
 				return
 			}
-			reason := "peer connection closed after three health probes failed: " + cleanPeerError(e.c, err.Error())
-			l.mu.Lock()
-			l.closeReason = reason
-			l.mu.Unlock()
-			e.recordError(l.ep.Transport, reason)
-			l.s.Close()
-			return
 		}
 		select {
 		case <-ctx.Done():
@@ -515,6 +529,25 @@ func (e *Engine) probeLoop(ctx context.Context, l *link) {
 		}
 	}
 }
+
+// Only recently received data counts, not queued local writes or stale
+// byte counters. If the evidence disappears, normal probe failure recovery
+// resumes. There is no unconditional suppression of genuine disconnections.
+func (e *Engine) recentInbound(l *link) bool {
+	last := l.lastInbound.Load()
+	if last <= 0 {
+		return false
+	}
+	select {
+	case <-l.s.Done():
+		return false
+	default:
+	}
+	age := time.Since(e.started) - time.Duration(last-1)
+	window := max(5*time.Second, 2*(healthInterval(e.c)+healthTimeout(e.c)))
+	return age >= 0 && age <= window
+}
+
 func (e *Engine) ping(ctx context.Context, l *link) error {
 	ctx, cancel := context.WithTimeout(ctx, healthTimeout(e.c))
 	defer cancel()
@@ -681,7 +714,7 @@ func (e *Engine) tcpLoop() {
 					return
 				}
 				s.SetDeadline(time.Time{})
-				e.bridge(c, s, true)
+				e.bridge(c, s, true, l)
 			})
 		} else {
 			e.rejectCapacity("incoming connection limit reached")
@@ -689,54 +722,158 @@ func (e *Engine) tcpLoop() {
 		}
 	}
 }
-func closeWrite(v any) {
+
+const tcpHalfCloseIdle = 2 * time.Minute
+
+// closeWriteTCP propagates a FIN without discarding the other direction.
+func closeWriteTCP(v io.ReadWriteCloser) error {
 	if c, ok := v.(interface{ CloseWrite() error }); ok {
-		c.CloseWrite()
-	} else if s, ok := v.(Stream); ok {
-		s.Close()
+		return c.CloseWrite()
+	}
+	return v.Close()
+}
+
+// abortBridge cancels both blocked directions and explicitly resets only the
+// failed stream when the multiplexer supports it. The peer carrier is untouched.
+func abortBridge(a, b io.ReadWriteCloser) {
+	for _, w := range []io.ReadWriteCloser{a, b} {
+		if d, ok := w.(interface{ SetDeadline(time.Time) error }); ok {
+			_ = d.SetDeadline(time.Now())
+		}
+	}
+	for _, w := range []io.ReadWriteCloser{a, b} {
+		if r, ok := w.(interface{ Reset() error }); ok {
+			_ = r.Reset()
+		} else {
+			_ = w.Close()
+		}
 	}
 }
-func (e *Engine) bridge(a io.ReadWriteCloser, b io.ReadWriteCloser, localInitiator bool) {
+
+func (e *Engine) bridge(a io.ReadWriteCloser, b io.ReadWriteCloser, localInitiator bool, l *link) {
+	e.bridgeWithIdle(a, b, localInitiator, l, tcpHalfCloseIdle)
+}
+
+// A clean EOF is a half-close, not a connection failure. Once either side
+// finishes writing, bound only the *inactivity* of the remaining response,
+// not its total duration. On cancel/error, wake both copy workers before
+// releasing the admission slot.
+func (e *Engine) bridgeWithIdle(a io.ReadWriteCloser, b io.ReadWriteCloser, localInitiator bool, l *link, halfIdle time.Duration) {
 	e.connections.Add(1)
 	e.total.Add(1)
 	defer e.connections.Add(-1)
-	ch := make(chan struct{}, 2)
-	copyFn := func(dst, src io.ReadWriteCloser, count *atomic.Uint64) {
-		buf := make([]byte, 32*1024)
+	noteInbound := func() {
+		if l != nil {
+			l.lastInbound.Store(time.Since(e.started).Nanoseconds() + 1)
+		}
+	}
+	up := bridgeDirection{count: &e.up, pacer: e.fairUp}
+	down := bridgeDirection{count: &e.down, pacer: e.fairDown}
+	if localInitiator {
+		down.noteInbound = noteInbound
+		runBridge(e.ctx, a, b, up, down, halfIdle)
+	} else {
+		up.noteInbound = noteInbound
+		runBridge(e.ctx, a, b, down, up, halfIdle)
+	}
+}
+
+// A data direction is optional: the TUN forwarding proxy uses this same
+// lifecycle without double-counting forwarded payload in native statistics.
+type bridgeDirection struct {
+	count       *atomic.Uint64
+	pacer       *fairPacer
+	noteInbound func()
+}
+
+func runBridge(parent context.Context, a, b io.ReadWriteCloser, aToB, bToA bridgeDirection, halfIdle time.Duration) {
+	ctx, cancel := context.WithCancel(parent)
+	defer cancel()
+	results := make(chan error, 2)
+	started := time.Now()
+	var lastProgress atomic.Int64
+	touch := func() { lastProgress.Store(time.Since(started).Nanoseconds()) }
+	copyFn := func(dst, src io.ReadWriteCloser, direction bridgeDirection) {
+		bufSize := 32 * 1024
+		if direction.pacer != nil {
+			bufSize = fairChunk
+		}
+		buf := make([]byte, bufSize)
 		for {
 			n, err := src.Read(buf)
 			if n > 0 {
-				if x := writeAll(dst, buf[:n]); x != nil {
-					break
+				if direction.noteInbound != nil {
+					direction.noteInbound()
 				}
-				count.Add(uint64(n))
+				touch()
+				if x := direction.pacer.wait(ctx, n); x != nil {
+					results <- x
+					return
+				}
+				if x := writeAll(dst, buf[:n]); x != nil {
+					results <- x
+					return
+				}
+				if direction.count != nil {
+					direction.count.Add(uint64(n))
+				}
+				touch()
 			}
 			if err != nil {
-				break
+				if errors.Is(err, io.EOF) {
+					touch()
+					results <- closeWriteTCP(dst)
+				} else {
+					results <- err
+				}
+				return
 			}
 		}
-		closeWrite(dst)
-		ch <- struct{}{}
 	}
-	// Counters refer to traffic from the listening side to the target, and back.
-	if localInitiator {
-		go copyFn(b, a, &e.up)
-		go copyFn(a, b, &e.down)
+	go copyFn(b, a, aToB)
+	go copyFn(a, b, bToA)
+	completed := 0
+	aborted := false
+	select {
+	case err := <-results:
+		completed++
+		aborted = err != nil
+	case <-ctx.Done():
+		aborted = true
+	}
+	if !aborted {
+		// If more response data arrives, the next wake recalculates the
+		// remaining idle allowance using measured progress.
+		timer := time.NewTimer(halfIdle)
+		for completed < 2 && !aborted {
+			select {
+			case err := <-results:
+				completed++
+				aborted = err != nil
+			case <-ctx.Done():
+				aborted = true
+			case <-timer.C:
+				idle := time.Since(started) - time.Duration(lastProgress.Load())
+				if idle >= halfIdle {
+					aborted = true
+				} else {
+					timer.Reset(halfIdle - idle)
+				}
+			}
+		}
+		timer.Stop()
+	}
+	if aborted {
+		cancel()
+		abortBridge(a, b)
 	} else {
-		go copyFn(a, b, &e.up)
-		go copyFn(b, a, &e.down)
+		_ = a.Close()
+		_ = b.Close()
 	}
-	select {
-	case <-ch:
-	case <-e.ctx.Done():
+	for completed < 2 {
+		<-results
+		completed++
 	}
-	select {
-	case <-ch:
-	case <-e.ctx.Done():
-	case <-time.After(15 * time.Second):
-	}
-	a.Close()
-	b.Close()
 }
 func (e *Engine) streamLoop(ctx context.Context, l *link) {
 	for {
@@ -746,7 +883,7 @@ func (e *Engine) streamLoop(ctx context.Context, l *link) {
 		}
 		select {
 		case e.headerSem <- struct{}{}:
-			e.startTask(func() { defer s.Close(); e.dispatchStream(s) })
+			e.startTask(func() { defer s.Close(); e.dispatchStream(s, l) })
 		default:
 			e.rejectCapacity("pending stream header limit reached")
 			s.Close()
@@ -756,7 +893,7 @@ func (e *Engine) streamLoop(ctx context.Context, l *link) {
 
 // Read the authenticated operation header in a short, separately bounded
 // pool. Long-lived data flows must never starve ping or management requests.
-func (e *Engine) dispatchStream(s Stream) {
+func (e *Engine) dispatchStream(s Stream, l *link) {
 	s.SetDeadline(time.Now().Add(8 * time.Second))
 	var h [1]byte
 	_, err := io.ReadFull(s, h[:])
@@ -777,7 +914,7 @@ func (e *Engine) dispatchStream(s Stream) {
 		if e.gate.Acquire() {
 			<-e.headerSem
 			defer e.gate.Release()
-			e.handleStream(s, h[0])
+			e.handleStream(s, h[0], l)
 		} else {
 			defer func() { <-e.headerSem }()
 			e.rejectCapacity("peer data capacity reached")
@@ -796,7 +933,7 @@ func (e *Engine) dispatchStream(s Stream) {
 	case slots <- struct{}{}:
 		<-e.headerSem
 		defer func() { <-slots }()
-		e.handleStream(s, h[0])
+		e.handleStream(s, h[0], l)
 	default:
 		defer func() { <-e.headerSem }()
 		e.rejectCapacity("peer stream limit reached")
@@ -805,7 +942,7 @@ func (e *Engine) dispatchStream(s Stream) {
 		}
 	}
 }
-func (e *Engine) handleStream(s Stream, op byte) {
+func (e *Engine) handleStream(s Stream, op byte, l *link) {
 	s.SetDeadline(time.Now().Add(8 * time.Second))
 	switch op {
 	case opBench:
@@ -831,7 +968,7 @@ func (e *Engine) handleStream(s Stream, op byte) {
 			return
 		}
 		s.SetDeadline(time.Time{})
-		e.bridge(c, s, false)
+		e.bridge(c, s, false, l)
 	case opUDP:
 		if e.listenerSide() || e.c.Mode != "udp" {
 			writeAll(s, []byte{0})
@@ -850,10 +987,10 @@ func (e *Engine) handleStream(s Stream, op byte) {
 			return
 		}
 		s.SetDeadline(time.Time{})
-		e.bridgeUDPStream(s, u)
+		e.bridgeUDPStream(s, u, l)
 	}
 }
-func (e *Engine) bridgeUDPStream(s Stream, u *net.UDPConn) {
+func (e *Engine) bridgeUDPStream(s Stream, u *net.UDPConn, l *link) {
 	done := make(chan struct{}, 2)
 	go func() {
 		defer func() { done <- struct{}{} }()
@@ -861,6 +998,9 @@ func (e *Engine) bridgeUDPStream(s Stream, u *net.UDPConn) {
 			b, err := readPacket(s)
 			if err != nil {
 				return
+			}
+			if l != nil {
+				l.lastInbound.Store(time.Since(e.started).Nanoseconds() + 1)
 			}
 			u.SetWriteDeadline(time.Now().Add(5 * time.Second))
 			if _, err = u.Write(b); err != nil {
@@ -993,6 +1133,9 @@ func (e *Engine) udpStreamReplies(f *udpFlow, s Stream) {
 		if err != nil {
 			return
 		}
+		if f.l != nil {
+			f.l.lastInbound.Store(time.Since(e.started).Nanoseconds() + 1)
+		}
 		if _, err = e.udp.WriteToUDP(b, f.addr); err != nil {
 			return
 		}
@@ -1010,6 +1153,9 @@ func (e *Engine) datagramLoop(ctx context.Context, l *link) {
 		if !ok {
 			e.drops.Add(1)
 			continue
+		}
+		if typ == dgData || typ == dgReply {
+			l.lastInbound.Store(time.Since(e.started).Nanoseconds() + 1)
 		}
 		switch typ {
 		case dgPing:
@@ -1154,6 +1300,8 @@ func (e *Engine) Status() Stats {
 	s.CapacityFDLimit = v.FDLimit
 	s.CapacityCPU = v.CPU
 	s.CapacityRejected = e.capacityRejected.Load()
+	s.FairRateMbps = e.c.FairRateMbps
+	s.RecoveryPreserved = e.recoveryPreserved.Load()
 	s.Forced = e.forced
 	s.FailoverHistory = append([]string(nil), e.history...)
 	s.PeerState = peerState(active != "", !e.lastConnected.IsZero())

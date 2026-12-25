@@ -41,18 +41,36 @@ func color(s, k string, bold bool) string {
 	}
 	return "\033[" + b + ";38;2;" + colors[k] + "m" + s + "\033[0m"
 }
-func text(s, k string) { fmt.Println(color(s, k, false)) }
+func text(s, k string) {
+	if !term.IsTerminal(int(os.Stdout.Fd())) || runeLen(s) <= columns() || strings.Contains(s, "\n") {
+		fmt.Println(color(s, k, false))
+		return
+	}
+	indent := ""
+	for _, r := range s {
+		if r != ' ' || len(indent) >= 6 {
+			break
+		}
+		indent += " "
+	}
+	for _, line := range terminalWrap(s, max(1, columns()-len(indent))) {
+		fmt.Println(color(indent+line, k, false))
+	}
+}
 func columns() int {
 	w, _, e := term.GetSize(int(os.Stdout.Fd()))
-	if e != nil || w < 32 {
+	if e != nil || w == 0 {
 		return 48
+	}
+	if w < 24 {
+		return 24
 	}
 	if w > 80 {
 		return 80
 	}
 	return w
 }
-func rule()            { text(strings.Repeat("━", columns()-2), "rule") }
+func rule()            { fmt.Println("  " + color(strings.Repeat("─", columns()-2), "rule", false)) }
 func heading(s string) { fmt.Println(color("▰ ", "blue", true) + color(s, "white", true)); rule() }
 func redraw() {
 	if term.IsTerminal(int(os.Stdout.Fd())) && os.Getenv("TERM") != "dumb" {
@@ -61,41 +79,37 @@ func redraw() {
 }
 func header(s, sub string) {
 	fmt.Println()
-	fmt.Println(color("MEKROV", "ice", true) + color(" / "+s, "white", true))
-	text(sub, "dim")
+	if runeLen("  ◈ MEKROV  /  "+s) > columns() {
+		fmt.Println("  " + color("◈ MEKROV", "ice", true))
+		text("  "+s, "white")
+	} else {
+		fmt.Println("  " + color("◈ MEKROV", "ice", true) + color("  /  "+s, "white", true))
+	}
+	if sub != "" {
+		text("  "+sub, "dim")
+	}
 	rule()
 }
 func title(s, sub string) {
 	redraw()
 	header(s, sub)
 }
-func wrapText(s string, w int) []string {
-	var rows []string
-	line := ""
-	for _, word := range strings.Fields(s) {
-		if line != "" && len([]rune(line+" "+word)) > w {
-			rows = append(rows, line)
-			line = ""
-		}
-		if line != "" {
-			line += " "
-		}
-		line += word
-	}
-	if line != "" {
-		rows = append(rows, line)
-	}
-	return rows
-}
+func wrapText(s string, w int) []string { return terminalWrap(s, w) }
 func opt(n int, ico, label, sub string) {
-	fmt.Println(color(fmt.Sprintf("   %02d", n), "dim", true) + color("  "+ico+" ", "blue", false) + color(label, "white", true))
-	if sub != "" {
-		remaining := columns() - 12
-		if remaining < 20 {
-			remaining = 20
+	prefix := fmt.Sprintf("  %02d  ", n)
+	// Compact option rows: retain familiar icons and numeric actions.
+	pad := strings.Repeat(" ", runeLen(prefix)+runeLen(ico)+1)
+	rows := wrapText(label, max(1, columns()-runeLen(pad)))
+	for i, line := range rows {
+		if i == 0 {
+			fmt.Println(color(prefix, "blue", true) + color(ico+" ", "ice", false) + color(line, "white", true))
+		} else {
+			text(pad+line, "white")
 		}
-		for _, line := range wrapText(sub, remaining) {
-			text("          "+line, "dim")
+	}
+	if sub != "" {
+		for _, line := range wrapText(sub, max(1, columns()-runeLen(pad))) {
+			text(pad+line, "dim")
 		}
 	}
 }
@@ -567,22 +581,23 @@ func showLink(c Config) {
 	fmt.Println(p)
 }
 func qualityBar(r RouteState) string {
+	width := min(24, columns()-4)
 	if !r.Online || r.Sent == 0 {
-		return color(strings.Repeat("━", 24), "rule", false)
+		return color(strings.Repeat("━", width), "rule", false)
 	}
 	score := 100 / (1 + r.RTT/100 + r.Jitter/20 + r.Loss/5)
-	n := int(math.Round(24 * score / 100))
+	n := int(math.Round(float64(width) * score / 100))
 	if n < 0 {
 		n = 0
 	}
-	if n > 24 {
-		n = 24
+	if n > width {
+		n = width
 	}
 	k := "green"
 	if score < 65 {
 		k = "gold"
 	}
-	return color(strings.Repeat("━", n), k, true) + color(strings.Repeat("━", 24-n), "rule", false)
+	return color(strings.Repeat("━", n), k, true) + color(strings.Repeat("━", width-n), "rule", false)
 }
 func spark(vals []float64) string {
 	if len(vals) == 0 {
@@ -623,7 +638,7 @@ func showStatus(s Stats, embedded ...bool) {
 	fmt.Printf("  %s  │  %s  │  %d sessions\n", policy, s.Profile, s.Connections)
 	heading("LIVE ROUTE TOPOLOGY")
 	if s.Active != "" {
-		fmt.Println(color("  [NODE] ", "ice", true) + color("━━━━━━━━ ◆ ━━━━━━━━", "blue", true) + color(" [PEER]", "ice", true))
+		fmt.Println(color("  [NODE] ", "ice", true) + color("━━━ ◆ ━━━", "blue", true) + color(" [PEER]", "ice", true))
 		text("          "+transLabel(s.Active)+" · selected", "dim")
 	}
 	for _, r := range s.Routes {
@@ -974,8 +989,10 @@ func manage() error {
 		opt(6, "⊕", "Doctor", "")
 		opt(7, "×", "Delete Selected", "")
 		opt(8, "◇", "Edit Configuration", "Local and paired settings")
+		opt(9, "↗", "Enable at Boot", "Start automatically after reboot")
+		opt(10, "↘", "Disable at Boot", "Do not stop the running service")
 		opt(0, "×", "Back", "")
-		v, e := choose("Select", "0", "0", "1", "2", "3", "4", "5", "6", "7", "8")
+		v, e := choose("Select", "0", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10")
 		if e != nil {
 			return e
 		}
@@ -1018,6 +1035,18 @@ func manage() error {
 			}
 		case "8":
 			e = editCoreTunnel(n)
+		case "9":
+			e = sys("enable", unit(n))
+			if e == nil {
+				text("  Enabled at boot. Current service state unchanged.", "green")
+				pause()
+			}
+		case "10":
+			e = sys("disable", unit(n))
+			if e == nil {
+				text("  Disabled at boot. Current service state unchanged.", "green")
+				pause()
+			}
 		}
 		if e != nil {
 			text(e.Error(), "red")
@@ -1106,55 +1135,12 @@ func doctor(n string, interactive ...bool) {
 		sys("restart", unit(n))
 	}
 }
-func showLogo() {
-	if columns() < 60 {
-		fmt.Println(color("  ◈ MEKROV", "ice", true) + color("  /  v"+version, "dim", false))
-		text("  TUNNEL CONTROL CENTER", "blue")
-		rule()
-		return
-	}
-	glyph := map[rune][]string{'M': {"█   █", "██ ██", "█ █ █", "█   █", "█   █"}, 'E': {"█████", "█    ", "████ ", "█    ", "█████"}, 'K': {"█  █ ", "█ █  ", "██   ", "█ █  ", "█  █ "}, 'R': {"████ ", "█   █", "████ ", "█  █ ", "█   █"}, 'O': {" ███ ", "█   █", "█   █", "█   █", " ███ "}, 'V': {"█   █", "█   █", "█   █", " █ █ ", "  █  "}}
-	for i := 0; i < 5; i++ {
-		var a []string
-		for _, r := range "MEKROV" {
-			a = append(a, glyph[r][i])
-		}
-		fmt.Println("  " + color(strings.Join(a, " "), "ice", true))
-	}
-	text("  T U N N E L   E N G I N E", "blue")
-	text("  ●━━━━━━━◇━━━━━━━━◇━━━━━━━●  v"+version, "blue")
-	rule()
-}
 func menu() {
 	for {
 		redraw()
-		showLogo()
 		ns := names()
-		fmt.Printf("  %d core tunnels · %d FRP adapters\n", len(ns), len(frpNames()))
-		heading("CONNECT")
-		opt(1, "↗", "Create Server", "Listen / Direct & Reverse")
-		opt(2, "↙", "Create Client", "One-link pairing")
-		opt(3, "◇", "Manage Tunnels", "Status, logs, restart & edit")
-		heading("ENGINE")
-		opt(4, "◎", "Smart Tunneling", "Route quality & failover")
-		opt(5, "✦", "Gaming Mode", "Latency-first profiles")
-		opt(6, "▥", "Benchmark", "Upload, download & latency")
-		opt(7, "▦", "TUN Network", "Private IP + TCP/UDP forwarding")
-		opt(8, "⇄", "FRP Port Forwarding", "Independent adapter")
-		opt(9, "⊕", "Doctor & Settings", "Health, resources & security")
-		opt(0, "×", "Exit", "")
-		rule()
-		if len(ns) > 0 {
-			heading("TUNNEL STATUS")
-		}
-		for _, n := range ns {
-			if s, e := status(n); e == nil {
-				fmt.Printf("  %s  %s  %s\n", color("◇", "blue", true), n, nativeConnectionView(s).state)
-			} else {
-				fmt.Printf("  %s  %s offline / unavailable\n", color("○", "dim", false), n)
-			}
-		}
-		v, e := choose("Select [0–9]", "0", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9")
+		drawHome(len(ns), len(frpNames()), homeSnapshot(ns))
+		v, e := choose("Select [0–12]", "0", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12")
 		if e != nil || v == "0" {
 			return
 		}
@@ -1206,11 +1192,12 @@ func menu() {
 						heading("THROUGHPUT · MEASURED")
 						fmt.Println(color(fmt.Sprintf("  ↓ %.1f Mbps", b.DownloadMbps), "ice", true))
 						max := math.Max(1, math.Max(b.UploadMbps, b.DownloadMbps))
-						dn := int(30 * b.DownloadMbps / max)
-						up := int(30 * b.UploadMbps / max)
-						fmt.Println("  " + color(strings.Repeat("━", dn), "blue", true) + color(strings.Repeat("━", 30-dn), "rule", false))
+						barWidth := min(30, columns()-2)
+						dn := int(float64(barWidth) * b.DownloadMbps / max)
+						up := int(float64(barWidth) * b.UploadMbps / max)
+						fmt.Println("  " + color(strings.Repeat("━", dn), "blue", true) + color(strings.Repeat("━", barWidth-dn), "rule", false))
 						fmt.Println(color(fmt.Sprintf("  ↑ %.1f Mbps", b.UploadMbps), "gold", true))
-						fmt.Println("  " + color(strings.Repeat("━", up), "gold", true) + color(strings.Repeat("━", 30-up), "rule", false))
+						fmt.Println("  " + color(strings.Repeat("━", up), "gold", true) + color(strings.Repeat("━", barWidth-up), "rule", false))
 						fmt.Printf("  RTT %.1f ms · %s\n", b.RTT, transLabel(b.Transport))
 					}
 					pause()
@@ -1227,6 +1214,12 @@ func menu() {
 				doctor(n)
 				pause()
 			}
+		case "10":
+			e = analyticsMenu()
+		case "11":
+			e = backupMenu()
+		case "12":
+			e = updateMenu()
 		}
 		if e != nil {
 			text("  "+e.Error(), "red")
@@ -1330,6 +1323,19 @@ func main() {
 		switch os.Args[1] {
 		case "--version", "version":
 			fmt.Println("Mekrov " + version)
+			return
+		case "--commit-bundle":
+			if len(os.Args) != 3 {
+				log.Fatal("usage: mekrov --commit-bundle STAGE")
+			}
+			if e := commitBundleCLI(os.Args[2]); e != nil {
+				log.Fatal(e)
+			}
+			return
+		case "analytics-collect":
+			if e := collectAnalytics(); e != nil {
+				log.Fatal(e)
+			}
 			return
 		case "daemon":
 			f := flag.NewFlagSet("daemon", flag.ExitOnError)

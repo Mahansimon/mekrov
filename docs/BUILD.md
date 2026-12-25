@@ -16,10 +16,10 @@ CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -buildvcs=false -trimpath -ldflag
 For FRP integration tests, obtain the official Linux amd64 FRP v0.72.1
 binaries, verify their published provenance, and point
 `MEKROV_FRP_TEST_DIR` at the directory containing `frpc` and `frps`.
-For a sustained local connection test:
+For an optional local endurance test (not a production VPS test):
 
 ```bash
-MEKROV_SOAK_SECONDS=60 go test -run TestMekrovSoak -v
+MEKROV_SOAK_SECONDS=60 MEKROV_SOAK_SESSIONS=100 go test -run TestMekrovSoak -v -timeout 120s
 ```
 
 ## Offline distribution
@@ -42,8 +42,8 @@ MTU) are paired; update both ends and import a fresh link after changes.
 Local runtime options may be adjusted independently.
 
 Kernel TUN and real two-host systemd/WAN verification require Linux hosts
-with the intended device access, ports and firewalls. This pre-release makes
-no guarantee of DPI invisibility, anonymity or production suitability.
+with the intended device access, ports and firewalls. The local test suite does not establish reliability on every WAN path,
+or guarantee anonymity or uninterrupted production service.
 
 ## Third-party components
 
@@ -66,3 +66,22 @@ The test exercises actual forwarded connections from a starting quota of
 unit tests inject memory/CPU/file-descriptor pressure and test accounting,
 growth, and recovery. AUTO uses an implementation safety rail of 8192; do
 not infer that every server can sustain that many connections.
+
+## Operational features
+
+- Analytics records bounded minute samples under a root-only directory. It does
+  not log credentials or payload contents. Native routes expose measured
+  rates and health; FRP does not expose equivalent metrics to Mekrov.
+- Encrypted configuration backups use Argon2id and AES-256-GCM. Restore rejects
+  collisions, recreates managed unit files, and leaves restored services stopped
+  and disabled. Review addresses and ports before start; enable at boot separately.
+- Updates verify exact stable-release metadata, file length and SHA-256, then
+  verify the contained component hashes. Installation stages binaries via a
+  Linux atomic directory exchange and retains the previous binary bundle.
+  Running processes are not restarted automatically; activation and rollback
+  are explicit and fail closed when service generation/configuration is uncertain.
+- Native TCP optional fairness is an aggregate local rate cap per direction
+  shared by backlogged connections. It is not per-user identification or a
+  cap on encryption/framing overhead.
+- See `src/third_party/yamux/MEKROV-PATCH.md` for the local MPL-licensed
+  half-close correction. Its wire protocol and pairing format are unchanged.

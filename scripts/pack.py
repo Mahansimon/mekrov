@@ -14,7 +14,7 @@ blob=lzma.compress(buf.getvalue(),preset=6)
 digest=hashlib.sha256(blob).hexdigest()
 hashes={a:hashlib.sha256((p/a).read_bytes()).hexdigest() for a in ('mekrov','frpc','frps')}
 head=r'''#!/usr/bin/env bash
-# Mekrov Tunnel Engine 0.2.0-rc4 — standalone offline Linux x86_64 installer.
+# Mekrov Tunnel Engine 0.2.0 — standalone offline Linux x86_64 installer.
 set -euo pipefail
 umask 077
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/sbin:/usr/local/bin
@@ -41,12 +41,12 @@ if [[ "${1:-}" == "--verify-bundle" ]]; then
  printf 'All payload and component checksums verified.\n'; exit 0
 fi
 if [[ "${1:-}" == "--version" ]]; then "$work/files/mekrov" --version; exit 0; fi
-[[ "$EUID" == 0 ]] || die "Run: sudo bash Mekrov-0.2.0-rc4.sh"
+[[ "$EUID" == 0 ]] || die "Run: sudo bash Mekrov-0.2.0.sh"
 [[ -d /run/systemd/system ]] || die "A running systemd host is required; no changes made"
 [[ "$#" == 0 || ( "$#" == 1 && ( "$1" == "--install-only" || "$1" == "--test-iran" || "$1" == "--test-foreign" ) ) ]] || die "Unsupported option"
-for cmd in systemctl journalctl useradd getent install readlink; do command -v "$cmd" >/dev/null 2>&1 || die "Missing host prerequisite: $cmd"; done
+for cmd in systemctl journalctl useradd getent install readlink cmp find chown chmod ln cp mv grep id cat; do command -v "$cmd" >/dev/null 2>&1 || die "Missing host prerequisite: $cmd"; done
 dest=/opt/mekrov; link=/usr/local/bin/mekrov; marker="$dest/.mekrov-owned"
-[[ ! -L "$dest" ]] || die "Refusing symlink directory $dest"
+[[ ! -L "$dest" && ! -L "$marker" ]] || die "Refusing symlink directory or marker $dest"
 if [[ -e "$dest" && ! -f "$marker" ]]; then die "Existing installation path is not manager-owned"; fi
 if [[ -e "$link" || -L "$link" ]]; then [[ -L "$link" && "$(readlink "$link")" == "$dest/mekrov" ]] || die "Command mekrov already belongs to another installation"; fi
 for d in /etc/mekrov /etc/mekrov-frp /var/lib/mekrov; do
@@ -59,26 +59,74 @@ if getent passwd mekrovd >/dev/null; then
 else
  if getent group mekrovd >/dev/null; then die "Existing group mekrovd is not manager-owned"; fi
 fi
+# Check ownership before touching analytics unit files.
+analytics_service=/etc/systemd/system/mekrov-analytics.service
+analytics_timer=/etc/systemd/system/mekrov-analytics.timer
+for f in "$analytics_service" "$analytics_timer"; do
+ [[ ! -L "$f" ]] || die "Refusing analytics symlink $f"
+ if [[ -e "$f" ]]; then
+  [[ -f "$f" ]] && grep -qx '# Managed by Mekrov analytics' "$f" || die "Existing analytics unit is not Mekrov-owned: $f"
+ fi
+done
 if [[ ! -f "$marker" || "$(cat "$marker")" != "ARCHIVE_HASH" ]] || ! cmp -s "$work/files/mekrov" "$dest/mekrov" || ! cmp -s "$work/files/frpc" "$dest/frpc" || ! cmp -s "$work/files/frps" "$dest/frps"; then
  stage="$(mktemp -d /opt/.mekrov-stage.XXXXXX)"
  cp -a "$work/files/." "$stage/"
  printf '%s\n' 'ARCHIVE_HASH' > "$stage/.mekrov-owned"
+ # Analytics systemd service is skipped when old binary generation is restored.
+ : > "$stage/.analytics-v1"
+ (
+  cd "$stage"
+  sha256sum mekrov frpc frps .mekrov-owned > .mekrov-binaries.sha256
+ )
  chown -R root:root "$stage"
  find "$stage" -type d -exec chmod 755 {} +
  find "$stage" -type f -exec chmod 644 {} +
  chmod 755 "$stage/mekrov" "$stage/frpc" "$stage/frps"
- chmod 600 "$stage/.mekrov-owned"
- if [[ -d "$dest" ]]; then
-  old="$(mktemp -d /opt/.mekrov-prev.XXXXXX)"; rmdir "$old"
-  mv "$dest" "$old"
-  if mv "$stage" "$dest"; then rm -rf -- "$old"; else mv "$old" "$dest"; die "Upgrade failed"; fi
- else mv "$stage" "$dest"; fi
+ chmod 600 "$stage/.mekrov-owned" "$stage/.mekrov-binaries.sha256"
+ # Verified payload performs atomic directory exchange and retains the prior
+ # bundle. A failed stage is retained only for precise recovery/inspection.
+ "$stage/mekrov" --commit-bundle "$stage"
 fi
+# Prepare least-privilege account/config paths before activating new binaries.
 if ! getent passwd mekrovd >/dev/null; then useradd --system --user-group --home-dir /nonexistent --shell /usr/sbin/nologin mekrovd; fi
 install -d -o root -g mekrovd -m 0750 /etc/mekrov /etc/mekrov-frp
 install -d -o root -g root -m 0700 /var/lib/mekrov /var/lib/mekrov/backups
 if [[ ! -L "$link" ]]; then ln -s "$dest/mekrov" "$link"; fi
-printf 'Mekrov ready. Existing services unchanged.\n'
+# A private, independent collector timer; does not change daemon unit files.
+cat > "$work/analytics.service" <<'MEKROV_ANALYTICS_SERVICE'
+# Managed by Mekrov analytics
+[Unit]
+Description=Mekrov analytics sampler
+ConditionPathExists=/opt/mekrov/.analytics-v1
+[Service]
+Type=oneshot
+ExecStart=/opt/mekrov/mekrov analytics-collect
+TimeoutStartSec=45
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/mekrov
+ProtectHome=true
+MEKROV_ANALYTICS_SERVICE
+cat > "$work/analytics.timer" <<'MEKROV_ANALYTICS_TIMER'
+# Managed by Mekrov analytics
+[Unit]
+Description=Mekrov minute analytics
+[Timer]
+OnBootSec=45s
+OnUnitActiveSec=60s
+AccuracySec=5s
+Unit=mekrov-analytics.service
+[Install]
+WantedBy=timers.target
+MEKROV_ANALYTICS_TIMER
+install -o root -g root -m 0644 "$work/analytics.service" "$analytics_service"
+install -o root -g root -m 0644 "$work/analytics.timer" "$analytics_timer"
+if ! systemctl daemon-reload || ! systemctl enable --now mekrov-analytics.timer; then
+ printf 'Mekrov: analytics timer could not start; existing tunnels remain unchanged.\n' >&2
+fi
+printf 'Mekrov ready. Existing tunnel services unchanged.\n'
 case "${1:-}" in
  --install-only) exit 0 ;;
  --test-iran) "$link" test-server ;;
@@ -87,6 +135,6 @@ case "${1:-}" in
 esac
 '''
 foot=foot.replace("ARCHIVE_HASH",digest).replace("MEKROV_HASH",hashes["mekrov"]).replace("FRPC_HASH",hashes["frpc"]).replace("FRPS_HASH",hashes["frps"])
-out=Path("Mekrov-0.2.0-rc4.sh")
+out=Path("Mekrov-0.2.0.sh")
 out.write_text(head+base64.encodebytes(blob).decode().rstrip()+"\n"+foot.lstrip("\n"));out.chmod(0o755)
 print(out, out.stat().st_size, hashlib.sha256(out.read_bytes()).hexdigest())
