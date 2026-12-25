@@ -66,6 +66,15 @@ func yamConfig(c Config) *yamux.Config {
 	cfg.StreamOpenTimeout = 12 * time.Second
 	cfg.IsolateStreamOpenTimeout = true
 	cfg.SendQueueSize = 12
+	// A multi-carrier group must not multiply its aggregate queued bulk frames.
+	if c.Mode == "tcp" && c.MaxStreams >= 128 {
+		for _, ep := range c.Endpoints {
+			if ep.Transport == "mekrov-tcp" {
+				cfg.SendQueueSize = 4
+				break
+			}
+		}
+	}
 	cfg.MaxFramePayload = muxFramePayload
 	cfg.PriorityControl = true
 	cfg.StreamCloseTimeout = 15 * time.Second

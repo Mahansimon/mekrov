@@ -98,3 +98,21 @@ A paced in-memory link exercises 90 continuously busy logical streams among
 The test verifies payload bytes, short request responses and control-probe
 latency. It does not simulate physical WAN RTT, packet loss or ISP capacity.
 Live Analytics reports shared carrier probe loss, not IP packet loss.
+
+## 0.2.2 shared-path pressure and carrier isolation
+
+```bash
+cd src
+go test -run 'TestParallelTCP|TestLatencyPacingMeasuredDemand' -v
+MEKROV_WAN_TEST=1 MEKROV_WAN_ASSERT=1 go test -run TestWANPeakPressure -v -timeout 140s
+```
+
+The opt-in test uses actual local TCP connections, one shared 35/8 Mbps
+pacer and 75 ms one-way propagation delay. It introduces intermittent
+ordered-delivery stalls on one carrier only. It is not IP packet loss
+emulation, and cannot determine the user's ISP capacity or public WAN RTT.
+Large native TCP tunnels use up to four authenticated carriers when both
+peers support the version-two lane negotiation; legacy peers retain one
+carrier. Group and lane identities are authenticated. An affected carrier
+cannot migrate already established TCP flows, but other carriers remain
+usable. Explicit fair traffic caps take precedence over adaptive pacing.

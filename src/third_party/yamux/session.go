@@ -324,8 +324,12 @@ func (s *Session) Close() error {
 	<-s.recvDoneCh
 
 	s.streamLock.Lock()
-	defer s.streamLock.Unlock()
+	streams := make([]*Stream, 0, len(s.streams))
 	for _, stream := range s.streams {
+		streams = append(streams, stream)
+	}
+	s.streamLock.Unlock()
+	for _, stream := range streams {
 		stream.forceClose()
 	}
 	<-s.sendDoneCh

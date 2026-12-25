@@ -1,26 +1,39 @@
-Mekrov 0.2.1 — congestion and stability verification
-===================================================
-- Full engine regression suite passed with the Go race detector, and go vet passed.
-- A local, deterministic paced carrier with authenticated Noise and 1,700
-  established logical streams (90 continuously busy) was tested for 35 seconds
-  at 35 Mbps. All 90 busy streams made verified progress. The identical
-  test against 0.2.0 and 0.2.1 produced the following results:
-                                  0.2.0           0.2.1
-  verified payload bytes          123,801,600     146,735,104
-  carrier probe p95 (ms)               881.4           4.2
-  short request maximum (ms)         1731.0           8.4
-  short request success                  4/4           4/4
-  carrier remained online                yes           yes
-  These are controlled local queue delays, not expected WAN RTT. The user
-  reported roughly 35 Mbps traffic, 1,700 slots and 1.6-second probe RTT.
-- Actual local two-engine forwarding: 1,700 simultaneous TCP flows held
-  for 60 seconds, 820,350,976 verified bytes in each direction and no
-  carrier reconnect, with two Go scheduler CPUs and a 1400 MiB soft memory
-  limit. The automatic gate grew from 512 to 2,229.
-- A stalled pending stream is reset without closing an established peer;
-  existing stream data and inflight accounting are regression-tested.
-- Authenticated cipher and pairing formats are unchanged. Frame and encrypted
-  record writes are coalesced, and buffers reused; no weakened encryption.
-- CPU and available RAM are shown in Live Analytics when measured.
-- Systemd activation, actual two-VPS path, traffic demand and ISP bandwidth are
-  not verified. No promise of zero interruption or increased physical bandwidth.
+Mekrov 0.2.2 — high-latency path and peak-load stability
+=======================================================
+- Operator supplied live metrics: a single encrypted TCP carrier had TCP RTT
+  around 150–162 ms, min RTT ~90 ms, substantial reordering and retransmitted
+  bytes, and per-stream open/confirmation timeouts. Pending-header limits
+  were also reached. CPU, RAM and data-slot ceiling were not the observed
+  bottleneck. Those measurements do not prove the cause of physical packet
+  loss or any particular access-network behavior.
+- Version 0.2.2 introduces up to four authenticated native TCP carriers,
+  with negotiated legacy fallback, bounded per-lane queues, shared adaptive
+  send pacing driven by successful health samples and carried traffic,
+  and isolation of a failed carrier. Existing streams on that carrier still
+  fail; TCP state is not migrated. Three healthy carriers remain usable.
+- Real local TCP test: 80 flows were assigned 20/20/20/20, then one physical
+  carrier deliberately closed. All 60 existing flows on other carriers
+  remained functional. The failed carrier reconnected; group uptime was
+  preserved. 40 new connections passed. Legacy single-carrier fallback passed.
+- A WAN-like local relay used a shared 35/8 Mbps cap and 75 ms base delay each
+  direction (including setup), intermittently stalling one ordered carrier.
+  1,700 established flows with 90 busy download flows, 30 seconds:
+                                      0.2.1        0.2.2
+  Verified bytes                      93,126,656   101,580,800
+  Short-request p50 (ms)                   702.4         691.3
+  Short-request p95 (ms)                 2,953.5       1,889.3
+  Bulk errors / short errors               0 / 0         0 / 0
+  Retained data slots on both sides         1700          1700
+  Full group reconnect                       no            no
+  This is a controlled fixture, not true IP packet loss or live WAN testing.
+  Both runs held all connections. The improvements are about 9% more verified
+  payload and 36% lower short-request tail delay on this particular fixture.
+- Real local forwarding: 2,020 simultaneous flows held for 60 seconds,
+  with 977,307,648 verified bytes per direction and no group reconnect.
+  Auto capacity grew from 512 to 2,706; two Go scheduler CPUs and a soft
+  1,400 MiB memory limit were used. Cleanup also completed.
+- Full Go regression suite passed with race detector; go vet passed.
+- No encryption, security or pairing credential is removed; v2 lane identity
+  is authenticated in its transcript. Existing legacy pairing remains usable.
+- No production server was changed or tested. No guarantee of physical WAN
+  latency, available bandwidth, or uninterrupted service is made.

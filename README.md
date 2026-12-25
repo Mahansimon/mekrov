@@ -13,13 +13,13 @@
 Linux x86_64 · systemd · run on both servers:
 
 ```bash
-curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https://github.com/Mahansimon/mekrov/releases/download/v0.2.1/Mekrov-0.2.1.sh -o mekrov.sh && echo 'df3f859d2e46c96088860da60e110394df4be9f2cc36179cb90eaba534bd5a41  mekrov.sh' | sha256sum -c - && sudo bash mekrov.sh
+curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https://github.com/Mahansimon/mekrov/releases/download/v0.2.2/Mekrov-0.2.2.sh -o mekrov.sh && echo 'be42cc0d62d979429ec47250d6f9bb9578fa1b589665389bf9450b2280d161ba  mekrov.sh' | sha256sum -c - && sudo bash mekrov.sh
 ```
 
-**Offline:** download [Mekrov-0.2.1.sh](https://github.com/Mahansimon/mekrov/releases/download/v0.2.1/Mekrov-0.2.1.sh), upload the single file and run:
+**Offline:** download [Mekrov-0.2.2.sh](https://github.com/Mahansimon/mekrov/releases/download/v0.2.2/Mekrov-0.2.2.sh), upload the single file and run:
 
 ```bash
-sudo bash Mekrov-0.2.1.sh
+sudo bash Mekrov-0.2.2.sh
 ```
 
 To open Mekrov again: `sudo mekrov`.
@@ -39,6 +39,7 @@ Keep pairing links private. Open only required ports.
 - Native direct/reverse TCP and UDP forwarding, with one-link pairing.
 - Mekrov TCP, TCP/TLS, WSS, HTTP/2, HTTP/3, QUIC, DTLS and KCP; Smart Tunneling, gaming profiles, TUN and FRP.
 - Authenticated Noise encryption and optional TLS hybrid key exchange on supported carriers.
+- Native TCP tunnels with compatible peers automatically distribute connections across up to four authenticated carriers. Adaptive send pacing manages local queue pressure; individual flows on a failed carrier cannot migrate.
 - Resource-aware AUTO admission; measured RAM, CPU and descriptor headroom. Optional per-direction shared TCP bandwidth limit.
 - Live analytics and sampled history for native tunnels, diagnostics, peer recovery and encrypted portable configuration backup (native/TUN/FRP).
 - Built-in stable-release update, verified offline installer and local binary rollback.

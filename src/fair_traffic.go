@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"sync/atomic"
 	"time"
 )
 
@@ -12,20 +13,26 @@ import (
 type fairPacer struct {
 	turn           chan struct{}
 	next           time.Time // accessed only while holding turn
-	bytesPerSecond int64
+	bytesPerSecond atomic.Int64
 }
 
 func newFairPacer(mbps int) *fairPacer {
 	if mbps <= 0 {
 		return nil
 	}
-	return &fairPacer{turn: make(chan struct{}, 1), bytesPerSecond: int64(mbps) * 1000000 / 8}
+	p := &fairPacer{turn: make(chan struct{}, 1)}
+	p.setMbps(mbps)
+	return p
 }
+
+func newAutoFairPacer() *fairPacer    { return &fairPacer{turn: make(chan struct{}, 1)} }
+func (p *fairPacer) setMbps(mbps int) { p.bytesPerSecond.Store(int64(mbps) * 1000000 / 8) }
+func (p *fairPacer) mbps() int        { return int(p.bytesPerSecond.Load() * 8 / 1000000) }
 
 const fairChunk = muxFramePayload
 
 func (p *fairPacer) wait(ctx context.Context, n int) error {
-	if p == nil || n <= 0 {
+	if p == nil || n <= 0 || p.bytesPerSecond.Load() == 0 {
 		return ctx.Err()
 	}
 	// Get a turn without holding application writes or reads behind a blocked socket.
@@ -38,15 +45,20 @@ func (p *fairPacer) wait(ctx context.Context, n int) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	rate := p.bytesPerSecond.Load()
+	if rate <= 0 {
+		p.next = time.Time{}
+		return nil
+	}
 	now := time.Now()
 	// Bound idle-time burst to four chunks. This also lets high-rate pacing
 	// absorb scheduler timer overshoot without unlimited catch-up bursts.
-	burst := time.Duration(int64(time.Second) * 4 * fairChunk / p.bytesPerSecond)
+	burst := time.Duration(int64(time.Second) * 4 * fairChunk / rate)
 	earliest := now.Add(-burst)
 	if p.next.Before(earliest) {
 		p.next = earliest
 	}
-	duration := time.Duration(int64(time.Second) * int64(n) / p.bytesPerSecond)
+	duration := time.Duration(int64(time.Second) * int64(n) / rate)
 	target := p.next.Add(duration)
 	if delay := time.Until(target); delay > 0 {
 		timer := time.NewTimer(delay)

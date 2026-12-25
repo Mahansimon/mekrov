@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -18,6 +19,8 @@ import (
 )
 
 type RouteState struct {
+	Lanes         int       `json:"lanes,omitempty"`
+	LaneTarget    int       `json:"lane_target,omitempty"`
 	Transport     string    `json:"transport"`
 	Address       string    `json:"address"`
 	Online        bool      `json:"online"`
@@ -53,6 +56,7 @@ type Stats struct {
 	CapacityCPU       float64      `json:"capacity_cpu_pct,omitempty"`
 	CapacityCPUKnown  bool         `json:"capacity_cpu_known,omitempty"`
 	FairRateMbps      int          `json:"fair_rate_mbps,omitempty"`
+	AutoPaceMbps      int          `json:"auto_pace_mbps,omitempty"`
 	RecoveryPreserved uint64       `json:"recovery_preserved,omitempty"`
 	Total             uint64       `json:"total_connections"`
 	Upload            uint64       `json:"upload_bytes"`
@@ -69,6 +73,8 @@ type Stats struct {
 	LastConnectedAt   string       `json:"last_connected_at,omitempty"`
 }
 type link struct {
+	lane         laneIdentity
+	openings     atomic.Int64
 	ep           Endpoint
 	s            Session
 	mu           sync.Mutex
@@ -140,6 +146,8 @@ type Engine struct {
 	started                          time.Time
 	mu                               sync.Mutex
 	links                            map[string]*link
+	tcpLanes                         [tcpLaneCount]*link
+	tcpGroup                         [16]byte
 	errors                           map[string]string
 	peerEvents                       map[string]peerHistory
 	lastFailure                      peerFailure
@@ -158,6 +166,7 @@ type Engine struct {
 	total, up, down, drops, switches atomic.Uint64
 	gate                             *adaptiveGate
 	fairUp, fairDown                 *fairPacer
+	autoSend                         *fairPacer
 	recoveryPreserved                atomic.Uint64
 	authSem                          chan struct{}
 	headerSem                        chan struct{}
@@ -180,7 +189,11 @@ func NewEngine(c Config) (*Engine, error) {
 		return nil, e
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	return &Engine{c: c, ctx: ctx, cancel: cancel, started: time.Now(), links: map[string]*link{}, errors: map[string]string{}, peerEvents: map[string]peerHistory{}, gate: newAdaptiveGate(c), fairUp: newFairPacer(c.FairRateMbps), fairDown: newFairPacer(c.FairRateMbps), authSem: make(chan struct{}, 32), headerSem: make(chan struct{}, max(64, min(c.MaxStreams+16, 512))), apiSem: make(chan struct{}, 16), benchSem: make(chan struct{}, 2), tunSem: make(chan struct{}, 16), flows: map[string]*udpFlow{}, lookup: map[udpKey]*udpFlow{}, remote: map[udpKey]*remoteFlow{}}, nil
+	engine := &Engine{c: c, ctx: ctx, cancel: cancel, started: time.Now(), links: map[string]*link{}, errors: map[string]string{}, peerEvents: map[string]peerHistory{}, gate: newAdaptiveGate(c), fairUp: newFairPacer(c.FairRateMbps), fairDown: newFairPacer(c.FairRateMbps), authSem: make(chan struct{}, 32), headerSem: make(chan struct{}, max(256, min(c.MaxStreams*2, 4096))), apiSem: make(chan struct{}, 16), benchSem: make(chan struct{}, 2), tunSem: make(chan struct{}, 16), flows: map[string]*udpFlow{}, lookup: map[udpKey]*udpFlow{}, remote: map[udpKey]*remoteFlow{}}
+	if c.FairRateMbps == 0 && c.Mode == "tcp" && c.MaxStreams >= 128 {
+		engine.autoSend = newAutoFairPacer()
+	}
+	return engine, nil
 }
 func (e *Engine) listenerSide() bool {
 	return e.c.Mode != "tun" && (e.c.Role == "server" && e.c.Direction == "reverse" || e.c.Role == "client" && e.c.Direction == "direct")
@@ -266,6 +279,9 @@ func (e *Engine) Start() error {
 		e.startTask(func() { e.capacityLoop(sampler) })
 	}
 	e.startTask(e.expireFlows)
+	if e.autoSend != nil {
+		e.startTask(e.latencyPacingLoop)
+	}
 	return nil
 }
 func (e *Engine) recordError(ep, msg string) {
@@ -309,10 +325,19 @@ func (e *Engine) Close() {
 			e.tun.Close()
 		}
 		e.mu.Lock()
+		sessions := make(map[Session]bool)
 		for _, l := range e.links {
-			l.s.Close()
+			sessions[l.s] = true
+		}
+		for _, l := range e.tcpLanes {
+			if l != nil {
+				sessions[l.s] = true
+			}
 		}
 		e.mu.Unlock()
+		for session := range sessions {
+			session.Close()
+		}
 		e.flowMu.Lock()
 		for k, f := range e.flows {
 			delete(e.flows, k)
@@ -348,14 +373,14 @@ func (e *Engine) acceptLoop(ep Endpoint, a Acceptor) {
 		select {
 		case e.authSem <- struct{}{}:
 			e.startTask(func() {
-				err := authenticate(e.ctx, s, e.c.Token, true)
+				id, err := authenticateLane(e.ctx, s, e.c.Token, true, e.parallelTCP(ep), laneIdentity{})
 				<-e.authSem
 				if err != nil {
 					e.recordError(ep.Transport, err.Error())
 					s.Close()
 					return
 				}
-				e.serveLink(ep, s)
+				e.serveLinkLane(ep, s, id)
 			})
 		default:
 			s.Close()
@@ -363,22 +388,62 @@ func (e *Engine) acceptLoop(ep Endpoint, a Acceptor) {
 		}
 	}
 }
+
+// Preserve single-carrier operation for other transport modes, legacy
+// peers and deliberately tiny tunnels. Parallelism is bounded, not multiplied
+// by the number of users. Existing data streams stay on their original lane.
+func (e *Engine) parallelTCP(ep Endpoint) bool {
+	return ep.Transport == "mekrov-tcp" && e.c.Mode == "tcp" && e.c.MaxStreams >= 128
+}
 func (e *Engine) dialLoop(ep Endpoint) {
-	retry := time.Duration(300 * time.Millisecond)
+	if !e.parallelTCP(ep) {
+		e.dialLane(ep, laneIdentity{}, false)
+		return
+	}
+	id := laneIdentity{Multi: true}
+	if _, err := rand.Read(id.Group[:]); err != nil {
+		e.recordError(ep.Transport, err.Error())
+		return
+	}
+	e.dialLane(ep, id, true)
+}
+func (e *Engine) dialLane(ep Endpoint, id laneIdentity, primary bool) {
+	retry := 300 * time.Millisecond
+	startedExtras := false
+	requested := id
+	legacyFallback := false
 	for e.ctx.Err() == nil {
 		ctx, cancel := context.WithTimeout(e.ctx, connectTimeout(e.c))
-		s, err := dialTransport(ctx, e.c, ep)
+		session, err := dialTransport(ctx, e.c, ep)
 		cancel()
 		if err == nil {
-			err = authenticate(e.ctx, s, e.c.Token, false)
+			_, err = authenticateLane(e.ctx, session, e.c.Token, false, id.Multi, id)
 			if err == nil {
 				retry = 300 * time.Millisecond
-				e.serveLink(ep, s)
+				if primary && id.Multi && !startedExtras {
+					startedExtras = true
+					for i := byte(1); i < tcpLaneCount; i++ {
+						next := id
+						next.Index = i
+						e.startTask(func() { e.dialLane(ep, next, false) })
+					}
+				}
+				e.serveLinkLane(ep, session, id)
+				if legacyFallback {
+					id = requested
+					legacyFallback = false
+				}
 			} else {
-				s.Close()
+				session.Close()
+				// Old peers reject protocol v2. Negotiate the legacy carrier
+				// only before any extra lane has been successfully scheduled.
+				if primary && !startedExtras && id.Multi {
+					id = laneIdentity{}
+					legacyFallback = true
+				}
 			}
 		}
-		if err != nil {
+		if err != nil && e.ctx.Err() == nil {
 			e.recordError(ep.Transport, err.Error())
 		}
 		select {
@@ -391,25 +456,75 @@ func (e *Engine) dialLoop(ep Endpoint) {
 		}
 	}
 }
-func (e *Engine) serveLink(ep Endpoint, s Session) {
+func (e *Engine) serveLink(ep Endpoint, s Session) { e.serveLinkLane(ep, s, laneIdentity{}) }
+func (e *Engine) serveLinkLane(ep Endpoint, s Session, id laneIdentity) {
 	if e.ctx.Err() != nil {
 		s.Close()
 		return
 	}
-	l := &link{ep: ep, s: s, online: true, pings: map[uint64]chan time.Time{}}
+	l := &link{ep: ep, s: s, lane: id, online: true, pings: map[uint64]chan time.Time{}}
+	var old []*link
 	e.mu.Lock()
-	old := e.links[ep.Transport]
-	e.links[ep.Transport] = l
+	wasOnline := e.links[ep.Transport] != nil
+	if id.Multi {
+		if e.tcpGroup != id.Group {
+			if id.Index != 0 {
+				e.mu.Unlock()
+				s.Close()
+				return
+			}
+			// Only a primary authenticated lane may establish a new group.
+			for _, previous := range e.tcpLanes {
+				if previous != nil {
+					old = append(old, previous)
+				}
+			}
+			if p := e.links[ep.Transport]; p != nil && !p.lane.Multi {
+				old = append(old, p)
+			}
+			e.tcpLanes = [tcpLaneCount]*link{}
+			e.tcpGroup = id.Group
+			delete(e.links, ep.Transport)
+			wasOnline = false
+		}
+		if prev := e.tcpLanes[id.Index]; prev != nil {
+			old = append(old, prev)
+		}
+		e.tcpLanes[id.Index] = l
+		if rep := e.links[ep.Transport]; rep == nil || rep.lane.Index == id.Index {
+			e.links[ep.Transport] = l
+		}
+	} else {
+		if ep.Transport == "mekrov-tcp" {
+			for _, previous := range e.tcpLanes {
+				if previous != nil {
+					old = append(old, previous)
+				}
+			}
+			e.tcpLanes = [tcpLaneCount]*link{}
+			e.tcpGroup = [16]byte{}
+		}
+		if prev := e.links[ep.Transport]; prev != nil && !prev.lane.Multi {
+			old = append(old, prev)
+		}
+		e.links[ep.Transport] = l
+	}
 	delete(e.errors, ep.Transport)
 	h := e.peerEvents[ep.Transport]
 	h.connected = true
 	e.peerEvents[ep.Transport] = h
-	e.lastConnected = time.Now()
-	e.mu.Unlock()
-	if old != nil {
-		old.s.Close()
+	if !wasOnline || !id.Multi {
+		e.lastConnected = time.Now()
 	}
-	log.Printf("Connected: peer authenticated over %s", ep.Transport)
+	e.mu.Unlock()
+	for _, previous := range old {
+		previous.s.Close()
+	}
+	if id.Multi {
+		log.Printf("Connected: peer authenticated over %s lane %d/%d", ep.Transport, id.Index+1, tcpLaneCount)
+	} else {
+		log.Printf("Connected: peer authenticated over %s", ep.Transport)
+	}
 	ctx, cancel := context.WithCancel(e.ctx)
 	defer cancel()
 	defer s.Close()
@@ -437,10 +552,31 @@ func (e *Engine) serveLink(ep Endpoint, s Session) {
 	l.mu.Unlock()
 	e.mu.Lock()
 	current := e.links[ep.Transport] == l
-	if current {
+	laneRemoved := false
+	if id.Multi && e.tcpGroup == id.Group && e.tcpLanes[id.Index] == l {
+		e.tcpLanes[id.Index] = nil
+		laneRemoved = true
+		if current {
+			delete(e.links, ep.Transport)
+			for _, candidate := range e.tcpLanes {
+				if candidate != nil && candidate.state().Online {
+					e.links[ep.Transport] = candidate
+					break
+				}
+			}
+		}
+		current = e.links[ep.Transport] == nil
+	} else if current {
 		delete(e.links, ep.Transport)
 	}
 	e.mu.Unlock()
+	if laneRemoved && !current && e.ctx.Err() == nil {
+		reason := failure
+		if reason == "" {
+			reason = "peer connection closed"
+		}
+		log.Printf("Carrier lane %d/%d disconnected; remaining carriers online: %s", id.Index+1, tcpLaneCount, cleanPeerError(e.c, reason))
+	}
 	if current {
 		if e.ctx.Err() != nil {
 			log.Printf("Disconnected: %s service stopping", ep.Transport)
@@ -635,6 +771,45 @@ func (e *Engine) choose() *link {
 	}
 	return best
 }
+func (e *Engine) reserveTCPLink(base *link) *link {
+	if base == nil || !base.lane.Multi {
+		return base
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	best := base
+	bestCost := math.MaxFloat64
+	for _, l := range e.tcpLanes {
+		if l == nil {
+			continue
+		}
+		select {
+		case <-l.s.Done():
+			continue
+		default:
+		}
+		state := l.state()
+		if !state.Online {
+			continue
+		}
+		// Count pending opens as well as running streams, and favor a lane
+		// with recent successful probes. No per-user identity is necessary.
+		count := float64(l.openings.Load())
+		if y, ok := l.s.(*yamSession); ok {
+			count += float64(y.Session.NumStreams())
+		}
+		cost := count + state.Loss*5 + state.RTT/20
+		if state.Error != "" {
+			cost += 10000
+		}
+		if cost < bestCost {
+			bestCost = cost
+			best = l
+		}
+	}
+	best.openings.Add(1)
+	return best
+}
 func (e *Engine) awaitLink() *link {
 	until := time.NewTimer(3 * time.Second)
 	defer until.Stop()
@@ -653,6 +828,7 @@ func (e *Engine) awaitLink() *link {
 }
 func (e *Engine) capacityLoop(sampler *resourceSampler) {
 	prev := e.gate.Snapshot()
+	lastLog := time.Now()
 	log.Printf("Adaptive capacity: %s (%s)", prev.description(), prev.Reason)
 	tick := time.NewTicker(time.Second)
 	defer tick.Stop()
@@ -663,7 +839,8 @@ func (e *Engine) capacityLoop(sampler *resourceSampler) {
 		case <-tick.C:
 			e.gate.Update(sampler.Read())
 			cur := e.gate.Snapshot()
-			if cur.Limit != prev.Limit || cur.Reason != prev.Reason {
+			if cur.Reason != prev.Reason || math.Abs(float64(cur.Limit-prev.Limit)) >= 128 || (cur.Limit != prev.Limit && time.Since(lastLog) >= 10*time.Second) {
+				lastLog = time.Now()
 				log.Printf("Adaptive capacity: %s (%s); existing flows unchanged", cur.description(), cur.Reason)
 				prev = cur
 			}
@@ -696,16 +873,29 @@ func (e *Engine) tcpLoop() {
 					}
 					return
 				}
-				ctx, cancel := context.WithTimeout(e.ctx, 5*time.Second)
-				defer cancel()
+				l = e.reserveTCPLink(l)
+				ctx, cancel := context.WithTimeout(e.ctx, 8*time.Second)
 				s, err := l.s.Open(ctx)
+				cancel()
+				if l.lane.Multi {
+					l.openings.Add(-1)
+				}
 				if err != nil {
 					if e.ctx.Err() == nil {
 						e.recordError("forwarding", "Cannot open peer stream: "+err.Error())
 					}
 					return
 				}
-				defer s.Close()
+				established := false
+				defer func() {
+					if established {
+						s.Close()
+					} else if r, ok := s.(interface{ Reset() error }); ok {
+						_ = r.Reset()
+					} else {
+						s.Close()
+					}
+				}()
 				s.SetDeadline(time.Now().Add(8 * time.Second))
 				if writeAll(s, []byte{opTCP}) != nil {
 					return
@@ -724,6 +914,7 @@ func (e *Engine) tcpLoop() {
 					return
 				}
 				s.SetDeadline(time.Time{})
+				established = true
 				e.bridge(c, s, true, l)
 			})
 		} else {
@@ -780,9 +971,15 @@ func (e *Engine) bridgeWithIdle(a io.ReadWriteCloser, b io.ReadWriteCloser, loca
 	up := bridgeDirection{count: &e.up, pacer: e.fairUp}
 	down := bridgeDirection{count: &e.down, pacer: e.fairDown}
 	if localInitiator {
+		if l != nil && l.lane.Multi && e.autoSend != nil {
+			up.pacer = e.autoSend
+		}
 		down.noteInbound = noteInbound
 		runBridge(e.ctx, a, b, up, down, halfIdle)
 	} else {
+		if l != nil && l.lane.Multi && e.autoSend != nil {
+			down.pacer = e.autoSend
+		}
 		up.noteInbound = noteInbound
 		runBridge(e.ctx, a, b, down, up, halfIdle)
 	}
@@ -894,9 +1091,9 @@ func (e *Engine) streamLoop(ctx context.Context, l *link) {
 		select {
 		case e.headerSem <- struct{}{}:
 			e.startTask(func() { defer s.Close(); e.dispatchStream(s, l) })
-		default:
-			e.rejectCapacity("pending stream header limit reached")
+		case <-ctx.Done():
 			s.Close()
+			return
 		}
 	}
 }
@@ -1312,6 +1509,9 @@ func (e *Engine) Status() Stats {
 	s.CapacityCPUKnown = v.CPUKnown
 	s.CapacityRejected = e.capacityRejected.Load()
 	s.FairRateMbps = e.c.FairRateMbps
+	if e.autoSend != nil {
+		s.AutoPaceMbps = e.autoSend.mbps()
+	}
 	s.RecoveryPreserved = e.recoveryPreserved.Load()
 	s.Forced = e.forced
 	s.FailoverHistory = append([]string(nil), e.history...)
@@ -1324,6 +1524,44 @@ func (e *Engine) Status() Stats {
 		r := RouteState{Transport: ep.Transport, Address: ep.Address, Error: e.errors[ep.Transport]}
 		if l := e.links[ep.Transport]; l != nil {
 			r = l.state()
+			if l.lane.Multi {
+				r.LaneTarget = tcpLaneCount
+				r.Sent = 0
+				r.Failed = 0
+				r.RTT = 0
+				r.Jitter = 0
+				r.Loss = 0
+				var observed, rttCount float64
+				for _, lane := range e.tcpLanes {
+					if lane == nil {
+						continue
+					}
+					state := lane.state()
+					if !state.Online {
+						continue
+					}
+					r.Lanes++
+					r.Sent += state.Sent
+					r.Failed += state.Failed
+					if state.RTT > 0 {
+						r.RTT += state.RTT
+						r.Jitter += state.Jitter
+						rttCount++
+					}
+					if state.Sent > 0 {
+						weight := float64(min(uint64(20), state.Sent))
+						r.Loss += state.Loss * weight
+						observed += weight
+					}
+				}
+				if rttCount > 0 {
+					r.RTT /= rttCount
+					r.Jitter /= rttCount
+				}
+				if observed > 0 {
+					r.Loss /= observed
+				}
+			}
 		}
 		r.PeerState = peerState(r.Online, h.connected)
 		r.LastFailure = h.failure.message

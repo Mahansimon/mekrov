@@ -33,10 +33,36 @@ func authMAC(token string, nonce []byte) []byte {
 	m.Write(nonce)
 	return m.Sum(nil)
 }
+
+const tcpLaneCount = 4
+
+// The group and lane are bound into the authenticated transcript. A zero
+// identity is the legacy one-carrier protocol, including DTLS.
+type laneIdentity struct {
+	Group [16]byte
+	Index byte
+	Multi bool
+}
+
+func laneMAC(token string, hello, nonce []byte) []byte {
+	k, _ := base64.RawURLEncoding.DecodeString(token)
+	m := hmac.New(sha256.New, k)
+	m.Write([]byte("Mekrov-v2-peer-auth"))
+	m.Write(hello)
+	m.Write(nonce)
+	return m.Sum(nil)
+}
+
 func authenticate(ctx context.Context, s Session, token string, server bool) error {
+	_, err := authenticateLane(ctx, s, token, server, false, laneIdentity{})
+	return err
+}
+
+func authenticateLane(ctx context.Context, s Session, token string, server, allowMulti bool, want laneIdentity) (laneIdentity, error) {
+	var result laneIdentity
 	if _, ok := s.(*dtlsSession); ok {
-		return nil
-	} // DTLS PSK authenticates both peers.
+		return result, nil
+	}
 	c, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
 	var st Stream
@@ -47,53 +73,79 @@ func authenticate(ctx context.Context, s Session, token string, server bool) err
 		st, e = s.Open(c)
 	}
 	if e != nil {
-		return e
+		return result, e
 	}
 	defer st.Close()
-	st.SetDeadline(time.Now().Add(8 * time.Second))
+	_ = st.SetDeadline(time.Now().Add(8 * time.Second))
 	nonce := make([]byte, 32)
+	hello := []byte{1}
 	if server {
-		var hello [1]byte
-		if _, e = io.ReadFull(st, hello[:]); e != nil {
-			return e
+		if _, e = io.ReadFull(st, hello); e != nil {
+			return result, e
 		}
-		if hello[0] != 1 {
-			return errors.New("invalid peer protocol version")
+		if hello[0] == 2 && allowMulti {
+			extra := make([]byte, 17)
+			if _, e = io.ReadFull(st, extra); e != nil {
+				return result, e
+			}
+			copy(result.Group[:], extra[:16])
+			result.Index = extra[16]
+			result.Multi = true
+			if result.Index >= tcpLaneCount || result.Group == ([16]byte{}) {
+				return result, errors.New("invalid peer lane identity")
+			}
+			hello = append(hello, extra...)
+		} else if hello[0] != 1 {
+			return result, errors.New("invalid peer protocol version")
 		}
 		if _, e = io.ReadFull(rand.Reader, nonce); e != nil {
-			return e
+			return result, e
 		}
 		if e = writeAll(st, nonce); e != nil {
-			return e
+			return result, e
 		}
 		b := make([]byte, 32)
 		if _, e = io.ReadFull(st, b); e != nil {
-			return e
+			return result, e
 		}
-		if !hmac.Equal(b, authMAC(token, nonce)) {
-			writeAll(st, []byte{0})
-			return errors.New("peer authentication failed")
+		expected := authMAC(token, nonce)
+		if result.Multi {
+			expected = laneMAC(token, hello, nonce)
 		}
-		return writeAll(st, []byte{1})
+		if !hmac.Equal(b, expected) {
+			_ = writeAll(st, []byte{0})
+			return result, errors.New("peer authentication failed")
+		}
+		return result, writeAll(st, []byte{1})
 	}
-	if e = writeAll(st, []byte{1}); e != nil {
-		return e
+	if want.Multi {
+		hello = []byte{2}
+		hello = append(hello, want.Group[:]...)
+		hello = append(hello, want.Index)
+	}
+	if e = writeAll(st, hello); e != nil {
+		return result, e
 	}
 	if _, e = io.ReadFull(st, nonce); e != nil {
-		return e
+		return result, e
 	}
-	if e = writeAll(st, authMAC(token, nonce)); e != nil {
-		return e
+	mac := authMAC(token, nonce)
+	if want.Multi {
+		mac = laneMAC(token, hello, nonce)
+	}
+	if e = writeAll(st, mac); e != nil {
+		return result, e
 	}
 	var ok [1]byte
 	if _, e = io.ReadFull(st, ok[:]); e != nil {
-		return e
+		return result, e
 	}
 	if ok[0] != 1 {
-		return errors.New("peer authentication rejected")
+		return result, errors.New("peer authentication rejected")
 	}
-	return nil
+	return want, nil
 }
+
 func hdr(kind byte, id uint64, p []byte) []byte {
 	b := make([]byte, 9+len(p))
 	b[0] = kind

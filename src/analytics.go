@@ -34,25 +34,28 @@ const (
 )
 
 type analyticsPoint struct {
-	At        int64    `json:"at_ms"`
-	State     string   `json:"state"`
-	API       bool     `json:"api"`
-	Uptime    int64    `json:"uptime_sec,omitempty"`
-	UpBytes   uint64   `json:"upload_bytes,omitempty"`
-	DownBytes uint64   `json:"download_bytes,omitempty"`
-	UpRate    *float64 `json:"upload_mbps,omitempty"`
-	DownRate  *float64 `json:"download_mbps,omitempty"`
-	Sessions  *int64   `json:"tcp_sessions,omitempty"`
-	Slots     *int     `json:"data_slots_used,omitempty"`
-	Limit     *int     `json:"data_slot_limit,omitempty"`
-	RTT       *float64 `json:"rtt_ms,omitempty"`
-	Loss      *float64 `json:"sampled_probe_loss_pct,omitempty"`
-	CPU       *float64 `json:"engine_cpu_pct,omitempty"`
-	MemoryMiB *uint64  `json:"available_memory_mib,omitempty"`
-	Rejects   uint64   `json:"capacity_rejects,omitempty"`
-	Drops     uint64   `json:"udp_drops,omitempty"`
-	LastIssue string   `json:"issue_category,omitempty"`
-	IssueAt   int64    `json:"issue_at_ms,omitempty"`
+	AutoPaceMbps int      `json:"auto_pace_mbps,omitempty"`
+	Lanes        int      `json:"carrier_lanes,omitempty"`
+	LaneTarget   int      `json:"carrier_lane_target,omitempty"`
+	At           int64    `json:"at_ms"`
+	State        string   `json:"state"`
+	API          bool     `json:"api"`
+	Uptime       int64    `json:"uptime_sec,omitempty"`
+	UpBytes      uint64   `json:"upload_bytes,omitempty"`
+	DownBytes    uint64   `json:"download_bytes,omitempty"`
+	UpRate       *float64 `json:"upload_mbps,omitempty"`
+	DownRate     *float64 `json:"download_mbps,omitempty"`
+	Sessions     *int64   `json:"tcp_sessions,omitempty"`
+	Slots        *int     `json:"data_slots_used,omitempty"`
+	Limit        *int     `json:"data_slot_limit,omitempty"`
+	RTT          *float64 `json:"rtt_ms,omitempty"`
+	Loss         *float64 `json:"sampled_probe_loss_pct,omitempty"`
+	CPU          *float64 `json:"engine_cpu_pct,omitempty"`
+	MemoryMiB    *uint64  `json:"available_memory_mib,omitempty"`
+	Rejects      uint64   `json:"capacity_rejects,omitempty"`
+	Drops        uint64   `json:"udp_drops,omitempty"`
+	LastIssue    string   `json:"issue_category,omitempty"`
+	IssueAt      int64    `json:"issue_at_ms,omitempty"`
 }
 
 func pointer[T any](v T) *T { return &v }
@@ -108,7 +111,7 @@ func analyticsFromStats(s Stats, at time.Time) analyticsPoint {
 	p := analyticsPoint{
 		At: at.UnixMilli(), State: normAnalyticsState(nativeConnectionView(s).state),
 		API: true, Uptime: s.Uptime, UpBytes: s.Upload, DownBytes: s.Download,
-		Rejects: s.CapacityRejected, Drops: s.Drops,
+		Rejects: s.CapacityRejected, Drops: s.Drops, AutoPaceMbps: s.AutoPaceMbps,
 	}
 	if s.CapacityCPUKnown && validMetric(s.CapacityCPU) {
 		p.CPU = pointer(s.CapacityCPU)
@@ -126,6 +129,7 @@ func analyticsFromStats(s Stats, at time.Time) analyticsPoint {
 	}
 	for _, r := range s.Routes {
 		if r.Transport == s.Active && r.Online && r.Sent > 0 {
+			p.Lanes, p.LaneTarget = r.Lanes, r.LaneTarget
 			if validMetric(r.RTT) && r.RTT > 0 {
 				p.RTT = pointer(r.RTT)
 			}
@@ -488,6 +492,12 @@ func analyticsLiveRender(name string, pts []analyticsPoint) {
 	text("  ↑ "+analyticsFmt(p.UpRate, "Mb/s"), "ice")
 	text("  "+analyticsSpark(ups), "green")
 	heading("HEALTH")
+	if p.LaneTarget > 0 {
+		fmt.Printf("  TCP carriers: %d/%d online\n", p.Lanes, p.LaneTarget)
+		if p.AutoPaceMbps > 0 {
+			fmt.Printf("  Adaptive send pacing: %d Mbps\n", p.AutoPaceMbps)
+		}
+	}
 	fmt.Println("  RTT " + analyticsFmt(p.RTT, "ms") + " · probe loss " + analyticsFmt(p.Loss, "%"))
 	text("  "+analyticsSpark(rtts), "blue")
 	if p.Sessions != nil {
@@ -498,6 +508,9 @@ func analyticsLiveRender(name string, pts []analyticsPoint) {
 		fill := int(math.Round(float64(width) * float64(*p.Slots) / float64(*p.Limit)))
 		fill = min(width, max(0, fill))
 		fmt.Printf("  Data slots: %d/%d\n", *p.Slots, *p.Limit)
+		if p.Sessions != nil && int64(*p.Slots) > *p.Sessions {
+			fmt.Printf("  Non-bridged slots: %d\n", int64(*p.Slots)-*p.Sessions)
+		}
 		fmt.Println("  " + color(strings.Repeat("━", fill), "blue", true) + color(strings.Repeat("━", width-fill), "rule", false))
 	}
 	if p.API {

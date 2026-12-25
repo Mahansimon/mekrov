@@ -164,7 +164,11 @@ func showAdvancedSummary(c Config) {
 	fmt.Printf("  Profile: %s · Capacity: %s · Stream limit: %d (starting value in auto mode)\n", c.Profile, capacityMode(c), c.MaxStreams)
 	if c.Mode == "tcp" {
 		if c.FairRateMbps == 0 {
-			text("  Fair traffic: off (uncapped)", "dim")
+			if hasRoute(c, "mekrov-tcp") && c.MaxStreams >= 128 {
+				text("  Fair traffic: adaptive latency pacing (parallel TCP); manual limit off", "dim")
+			} else {
+				text("  Fair traffic: off (uncapped)", "dim")
+			}
 		} else {
 			fmt.Printf("  Fair traffic: %d Mbps per direction (local shared limit)\n", c.FairRateMbps)
 		}
