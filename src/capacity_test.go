@@ -246,3 +246,67 @@ func TestCapacityReal512(t *testing.T) {
 		}
 	}
 }
+
+// A reconnect storm can consume capacity even while CPU and RAM are free if
+// terminal streams fail to release admission slots. Exercise thousands of
+// short connections while keeping existing streams alive, then check exact
+// slot reclamation and payload integrity before and after the burst.
+func TestPeakChurnReclaimsSlots(t *testing.T) {
+	const held, workers, iterations = 256, 32, 100
+	a, b, p := capacityPair(t, "mekrov-tcp", 512)
+	cs := openCapacity(t, p, held)
+	firstA, firstB := a.Status().LastConnectedAt, b.Status().LastConnectedAt
+	var wg sync.WaitGroup
+	failures := make(chan error, workers)
+	var finished atomic.Int64
+	for worker := 0; worker < workers; worker++ {
+		wg.Add(1)
+		go func(worker int) {
+			defer wg.Done()
+			for i := 0; i < iterations; i++ {
+				c, err := net.DialTimeout("tcp", addrFor("127.0.0.1", p), 3*time.Second)
+				if err == nil {
+					err = capacityEcho(c, worker*iterations+i)
+					_ = c.Close()
+				}
+				if err != nil {
+					failures <- fmt.Errorf("worker %d iteration %d: %w", worker, i, err)
+					return
+				}
+				finished.Add(1)
+			}
+		}(worker)
+	}
+	wg.Wait()
+	close(failures)
+	for err := range failures {
+		t.Error(err)
+	}
+	if finished.Load() != workers*iterations {
+		t.Fatalf("only %d churn connections completed", finished.Load())
+	}
+	for i, c := range cs {
+		if err := capacityEcho(c, i); err != nil {
+			t.Fatalf("retained stream %d failed: %v", i, err)
+		}
+	}
+	waitSlots := func(want int) {
+		t.Helper()
+		deadline := time.Now().Add(8 * time.Second)
+		for time.Now().Before(deadline) && (a.gate.Snapshot().Used != want || b.gate.Snapshot().Used != want) {
+			time.Sleep(25 * time.Millisecond)
+		}
+		if a.gate.Snapshot().Used != want || b.gate.Snapshot().Used != want {
+			t.Fatalf("slot reclamation: want %d, got %d/%d", want, a.gate.Snapshot().Used, b.gate.Snapshot().Used)
+		}
+	}
+	waitSlots(held)
+	if a.Status().LastConnectedAt != firstA || b.Status().LastConnectedAt != firstB {
+		t.Fatal("carrier reconnected during churn")
+	}
+	for _, c := range cs {
+		_ = c.Close()
+	}
+	waitSlots(0)
+	t.Logf("verified %d burst connections, %d retained streams, all data slots released, no carrier reconnect", finished.Load(), held)
+}

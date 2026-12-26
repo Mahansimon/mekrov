@@ -2040,3 +2040,89 @@ func TestBacklogRefusalDoesNotBlockCarrierMapOrCloseSession(t *testing.T) {
 		t.Fatal("session closed by backlog refusal")
 	}
 }
+
+// A reader can look up a stream just before its local close timer removes it.
+// A late FIN/ACK on this stale reference must be treated like an already
+// removed stream, not a protocol error that closes every unrelated stream.
+func TestLateFINAfterForcedCloseDoesNotFailCarrier(t *testing.T) {
+	a, b := testClientServer(t)
+	defer a.Close()
+	defer b.Close()
+	s, err := a.OpenStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	peer, err := b.AcceptStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer peer.Close()
+	// Model the exact interleaving: the receive loop retained s, then
+	// closeTimeout forced the local stream closed before removing its ID.
+	s.forceClose()
+	if err := s.processFlags(flagFIN); err != nil {
+		t.Fatalf("late FIN on retired stream turns into carrier failure: %v", err)
+	}
+	if err := s.processFlags(flagACK | flagFIN); err != nil {
+		t.Fatalf("late ACK/FIN on retired stream: %v", err)
+	}
+	if a.IsClosed() || b.IsClosed() {
+		t.Fatal("carrier closed")
+	}
+	// Other streams must still carry bytes correctly after the stale frame.
+	other, err := a.OpenStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
+	remote, err := b.AcceptStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer remote.Close()
+	other.SetDeadline(time.Now().Add(time.Second))
+	remote.SetDeadline(time.Now().Add(time.Second))
+	if _, err := other.Write([]byte("ok")); err != nil {
+		t.Fatal(err)
+	}
+	var got [2]byte
+	if _, err := io.ReadFull(remote, got[:]); err != nil || string(got[:]) != "ok" {
+		t.Fatalf("unrelated stream failed: %q, %v", got, err)
+	}
+}
+
+// A FIN that cannot be sent is not a successful half-close. The bridge
+// needs the failure to abort just this stream, rather than wait for a
+// response from a backend that never received EOF.
+func TestCloseWriteReportsStalledFIN(t *testing.T) {
+	rawA, rawB := net.Pipe()
+	g := &gatedCarrierWriter{Conn: rawA, blocked: make(chan struct{}, 1), release: make(chan struct{})}
+	cfg := DefaultConfig()
+	cfg.EnableKeepAlive = false
+	cfg.PriorityControl = true
+	cfg.ConnectionWriteTimeout = 100 * time.Millisecond
+	a, err := Client(g, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := Server(rawB, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { close(g.release); _ = a.Close(); _ = b.Close() }()
+	s, err := a.OpenStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.AcceptStream(); err != nil {
+		t.Fatal(err)
+	}
+	g.hold.Store(true)
+	err = s.CloseWrite()
+	if err != ErrConnectionWriteTimeout {
+		t.Fatalf("half-close reported success or wrong error: %v", err)
+	}
+	if a.IsClosed() || b.IsClosed() {
+		t.Fatal("carrier closed due to one FIN")
+	}
+}

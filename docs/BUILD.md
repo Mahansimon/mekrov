@@ -223,3 +223,36 @@ ARM64 targeted tests under QEMU, and mixed-architecture TCP/UDP forwarding
 passed. An additional all-active test grew from a quota of 512 to 2,600
 sessions and verified 1,259,913,216 bytes per direction over 60 seconds with
 no carrier reconnect. Both offline bundles passed component SHA-256 checks.
+
+### Second pre-release audit
+
+Two additional deterministic regressions reproduced failures on the first
+0.2.8 candidate: a late FIN on a previously looked-up, retired stream could
+return a carrier protocol error, and a stalled FIN could be reported as a
+successful half-close. Retired-stream FIN/ACK frames are now ignored, and
+CloseWrite propagates the actual send error to the bridge. Targeted race
+regressions passed 20 repetitions. The engine tested 3,200 short connections
+in a 32-worker burst while retaining 256 established streams, with exact
+slot reclamation and no group reconnect.
+
+An additional pre-audit candidate run used 3,000 sessions, 90 active bulk
+flows, 120 seconds of 35→11→35 Mbps shaped load and GOMEMLIMIT=1700MiB.
+It verified 372,572,160 bulk bytes and 138 short requests with zero transfer
+errors and no carrier-group reconnect (p50 327.1 ms, p95 2021.4 ms).
+A separate 120-second endurance run maintained 1,024 long-lived sessions
+and 59 short-lived connections, verified 4,985,307,136 bytes each direction
+and released all data slots. A 6 Mbps single-carrier test with 2,600 mux
+sessions and 90 active flows verified 22,118,400 bytes, 189 successful
+control probes, four successful short requests and no carrier failure.
+These controlled results do not certify operation on the actual VPS path.
+
+After both close-handling fixes, the exact final source passed the second
+full engine race-enabled suite (including FRP, 95 top-level tests), Go vet,
+and the constrained 3,000-session 60-second collapse/recovery fixture.
+The latter verified 119,996,416 bytes and 74 short requests with zero
+transfer errors, no group reconnect, p50 308.7 ms and p95 3344.5 ms.
+During recovery p50 was 308.2 ms and p95 320.7 ms. The congestion-phase
+latency tail was not eliminated.
+The full multiplexing-library race suite and exact final ARM64/QEMU
+forwarding and half-close tests also passed, followed by mixed-architecture
+TCP/UDP forwarding and fresh installer integrity checks on both architectures.

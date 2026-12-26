@@ -430,9 +430,16 @@ SEND_CLOSE:
 	s.stateLock.Unlock()
 	// Wake a write blocked on flow credit before sendClose takes sendLock.
 	s.notifyWaiting()
-	s.sendClose()
+	closeErr := s.sendClose()
 	if closeStream {
 		s.session.closeStream(s.id)
+	}
+	// CloseWrite is used by the transparent TCP bridge. If FIN did not
+	// reach the carrier, the bridge must not treat it as a clean EOF and
+	// hold a stale stream waiting for a response. Preserve the existing
+	// best-effort Close behavior for callers doing final cleanup.
+	if !useTimeout {
+		return closeErr
 	}
 	return nil
 }
@@ -498,9 +505,10 @@ func (s *Stream) processFlags(flags uint16) error {
 	s.stateLock.Lock()
 	defer s.stateLock.Unlock()
 
-	// A frame can have looked up this stream just before Reset removed it.
-	// A stale FIN must not turn a single-stream reset into a session error.
-	if s.state == streamReset {
+	// The receive loop may have looked up this stream just before a reset,
+	// graceful close or local close timeout removed it. A retired stream's
+	// late FIN/ACK is not a carrier protocol error.
+	if s.state == streamReset || s.state == streamClosed {
 		return nil
 	}
 
