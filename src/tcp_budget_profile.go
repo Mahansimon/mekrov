@@ -36,7 +36,7 @@ func parseBudgetValues(s string) (tcpBudgetValues, error) {
 	var v tcpBudgetValues
 	fields := strings.Fields(s)
 	if len(fields) != 3 {
-		return v, errors.New("invalid Linux TCP memory thresholds")
+		return v, errors.New("invalid Linux socket memory thresholds")
 	}
 	for i, x := range fields {
 		n, e := strconv.ParseUint(x, 10, 64)
@@ -46,7 +46,7 @@ func parseBudgetValues(s string) (tcpBudgetValues, error) {
 		v[i] = n
 	}
 	if !v.valid() {
-		return v, errors.New("invalid Linux TCP memory thresholds")
+		return v, errors.New("invalid Linux socket memory thresholds")
 	}
 	return v, nil
 }
@@ -175,7 +175,7 @@ func applyBudgetProfile(sysctl, state string, before, after tcpBudgetValues) err
 		return e
 	}
 	if current != before {
-		return errors.New("TCP thresholds changed since review; recalculate before applying")
+		return errors.New("socket memory thresholds changed since review; recalculate before applying")
 	}
 	if !before.valid() || !after.valid() || after[0] < before[0] || after[1] < before[1] || after[2] < before[2] {
 		return errors.New("unsafe profile change")
@@ -206,17 +206,32 @@ func restoreBudgetProfile(sysctl, state string) error {
 		return os.Remove(state)
 	}
 	if current != p.Applied {
-		return errors.New("another process changed TCP thresholds; refusing to overwrite newer settings")
+		return errors.New("another process changed socket memory thresholds; refusing to overwrite newer settings")
 	}
 	if e = writeBudget(sysctl, p.Before); e != nil {
 		return e
 	}
 	return os.Remove(state)
 }
-func hasNativeBackend() bool {
+
+// TCP service mode describes the backend sockets independently of the
+// carrier. Even a QUIC carrier can forward a large number of TCP sockets.
+func usesTCPService(c Config) bool {
+	return c.Mode == "tcp" || (c.Mode == "tun" && c.TUNForward == "tcp")
+}
+func frpTCPBackend(f FRPConfig) bool {
+	return f.Role == "client" && f.Protocol == "tcp"
+}
+func hasTCPBackend() bool {
 	for _, n := range names() {
 		c, e := loadConfig(confPath(n))
-		if e == nil && c.Mode == "tcp" && hasRoute(c, "mekrov-tcp") && !corePublishes(c) {
+		if e == nil && usesTCPService(c) && !corePublishes(c) {
+			return true
+		}
+	}
+	for _, n := range frpNames() {
+		f, e := loadFRP(n)
+		if e == nil && frpTCPBackend(f) {
 			return true
 		}
 	}
@@ -260,8 +275,8 @@ func tcpBudgetProfileMenu() error {
 	if !errors.Is(e, os.ErrNotExist) {
 		return e
 	}
-	if !hasNativeBackend() {
-		return errors.New("this host has no configured native TCP backend; do not tune the publishing/forwarding host")
+	if !hasTCPBackend() {
+		return errors.New("this host has no configured TCP service backend; do not tune the publishing/forwarding host")
 	}
 	available, total, ok := hostMemory()
 	if !ok {
@@ -296,8 +311,8 @@ func tcpBudgetProfileMenu() error {
 		if planned != next || budgetFromReading(live) != current {
 			return errors.New("host conditions changed; recalculate profile")
 		}
-		if !hasNativeBackend() {
-			return errors.New("native backend configuration changed")
+		if !hasTCPBackend() {
+			return errors.New("TCP backend configuration changed")
 		}
 		return applyBudgetProfile(tcpBudgetSysctl, tcpBudgetState, current, next)
 	})
@@ -308,11 +323,12 @@ func tcpBudgetProfileMenu() error {
 	return e
 }
 
-// The installer applies the profile only to an existing native reverse
-// client in AUTO mode. Fresh installs, publishing-side hosts, and explicit
-// fixed capacity configurations are left unchanged.
+// The automatic profile is a single host-wide operation, not a budget per
+// tunnel. Limit it to native reverse AUTO TCP backends (including explicit
+// TUN TCP forwarding), or managed FRP client TCP proxies. Pure UDP, pure
+// overlays, publishing-side hosts and fixed native policies are excluded.
 func existingAutoReverseBackend(c Config) bool {
-	return c.Role == "client" && c.Direction == "reverse" && c.Mode == "tcp" && capacityMode(c) == "auto" && hasRoute(c, "mekrov-tcp")
+	return c.Role == "client" && c.Direction == "reverse" && usesTCPService(c) && capacityMode(c) == "auto"
 }
 func autoProfileEligible() bool {
 	for _, n := range names() {
@@ -321,7 +337,23 @@ func autoProfileEligible() bool {
 			return true
 		}
 	}
+	for _, n := range frpNames() {
+		f, e := loadFRP(n)
+		if e == nil && frpTCPBackend(f) {
+			return true
+		}
+	}
 	return false
+}
+
+// Creation is already successful at this point. Optional profile failure
+// must never roll back the new tunnel or interrupt unrelated services.
+func autoProfileAfterCreate(eligible bool, apply func() error) {
+	if eligible {
+		if e := apply(); e != nil {
+			text("  Automatic TCP memory profile unchanged: "+safeLog(e.Error()), "gold")
+		}
+	}
 }
 func applyAutoProfileAt(sysctl, state string, r tcpMemoryReading, available, total, page uint64) (string, error) {
 	current := budgetFromReading(r)

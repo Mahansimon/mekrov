@@ -40,6 +40,12 @@ type Stats struct {
 	TCPMemoryMiB      *uint64      `json:"tcp_memory_mib,omitempty"`
 	TCPPressureMiB    *uint64      `json:"tcp_pressure_mib,omitempty"`
 	TCPBudgetGuard    bool         `json:"tcp_budget_guard,omitempty"`
+	UDPMemoryMiB      *uint64      `json:"udp_memory_mib,omitempty"`
+	UDPBudgetMiB      *uint64      `json:"udp_budget_mib,omitempty"`
+	UDPBudgetGuard    bool         `json:"udp_budget_guard,omitempty"`
+	UDPHostRXErrors   *uint64      `json:"udp_host_rx_errors,omitempty"`
+	UDPHostTXErrors   *uint64      `json:"udp_host_tx_errors,omitempty"`
+	UDPHostMemErrors  *uint64      `json:"udp_host_mem_errors,omitempty"`
 	PendingOpens      int          `json:"pending_opens,omitempty"`
 	PendingOpenLimit  int          `json:"pending_open_limit,omitempty"`
 	Name              string       `json:"name"`
@@ -1589,6 +1595,17 @@ func (e *Engine) Status() Stats {
 		s.TCPMemoryMiB = &used
 		s.TCPPressureMiB = &pressure
 		s.TCPBudgetGuard = v.TCPGuard
+	}
+	if v.UDP.Known {
+		used, limit := v.UDP.megabytes()
+		s.UDPMemoryMiB, s.UDPBudgetMiB = &used, &limit
+	}
+	s.UDPBudgetGuard = v.UDPGuard
+	if v.UDP.BufferErrorsKnown {
+		s.UDPHostRXErrors, s.UDPHostTXErrors = pointer(v.UDP.RcvbufErrors), pointer(v.UDP.SndbufErrors)
+	}
+	if v.UDP.MemErrorsKnown {
+		s.UDPHostMemErrors = pointer(v.UDP.MemErrors)
 	}
 	if e.pendingOpen != nil {
 		s.PendingOpens = len(e.pendingOpen)

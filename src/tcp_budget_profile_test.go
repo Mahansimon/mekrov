@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -94,5 +95,77 @@ func TestAutoProfileOnlyEligibleBackendAndIdempotent(t *testing.T) {
 	got, _ := readBudget(sys)
 	if got != before {
 		t.Fatal("rollback did not restore original")
+	}
+}
+
+func TestAutoTCPProfileAcrossTransports(t *testing.T) {
+	for _, transport := range knownTransports {
+		t.Run(transport, func(t *testing.T) {
+			c := Config{Role: "client", Direction: "reverse", Mode: "tcp", Endpoints: []Endpoint{{Transport: transport}}}
+			if !existingAutoReverseBackend(c) {
+				t.Fatal("TCP reverse backend not eligible")
+			}
+			if !newAdaptiveGate(c).watchTCP {
+				t.Fatal("TCP service not monitored")
+			}
+			c.CapacityMode = "fixed"
+			if existingAutoReverseBackend(c) {
+				t.Fatal("explicit fixed capacity eligible")
+			}
+			c.CapacityMode = ""
+			c.Mode = "udp"
+			if existingAutoReverseBackend(c) || newAdaptiveGate(c).watchTCP {
+				t.Fatal("pure UDP wrongly eligible")
+			}
+			c.Mode = "tun"
+			if existingAutoReverseBackend(c) || newAdaptiveGate(c).watchTCP {
+				t.Fatal("pure overlay wrongly eligible")
+			}
+			c.TUNForward = "tcp"
+			if !existingAutoReverseBackend(c) || !newAdaptiveGate(c).watchTCP {
+				t.Fatal("explicit TCP forwarding skipped")
+			}
+			c.TUNForward = "udp"
+			if existingAutoReverseBackend(c) || newAdaptiveGate(c).watchTCP {
+				t.Fatal("UDP forwarding wrongly eligible")
+			}
+			c.Mode = "tcp"
+			c.Role = "server"
+			if existingAutoReverseBackend(c) {
+				t.Fatal("reverse publishing side eligible")
+			}
+			c.Role = "client"
+			c.Direction = "direct"
+			if existingAutoReverseBackend(c) {
+				t.Fatal("direct publishing side eligible")
+			}
+		})
+	}
+	for _, carrier := range []string{"tcp", "quic", "kcp"} {
+		f := FRPConfig{Role: "client", Protocol: "tcp", Carrier: carrier}
+		if !frpTCPBackend(f) {
+			t.Fatalf("FRP TCP backend skipped for %s", carrier)
+		}
+		f.Protocol = "udp"
+		if frpTCPBackend(f) {
+			t.Fatal("FRP UDP wrongly eligible")
+		}
+		f.Protocol = "tcp"
+		f.Role = "server"
+		if frpTCPBackend(f) {
+			t.Fatal("FRP publisher wrongly eligible")
+		}
+	}
+}
+func TestAutoProfileAfterCreationNonFatal(t *testing.T) {
+	calls := 0
+	run := func() error { calls++; return os.ErrPermission }
+	autoProfileAfterCreate(false, run)
+	if calls != 0 {
+		t.Fatal("ineligible instance triggered profile")
+	}
+	out := uiInput(t, "", func() { autoProfileAfterCreate(true, run) })
+	if calls != 1 || !strings.Contains(out, "Automatic TCP memory profile unchanged") {
+		t.Fatalf("calls=%d out=%q", calls, out)
 	}
 }

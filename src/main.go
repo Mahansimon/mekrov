@@ -437,7 +437,12 @@ func installNew(c Config) error {
 		return errors.New("another tunnel creation is in progress; try again after it completes")
 	}
 	defer syscall.Flock(int(lock.Fd()), syscall.LOCK_UN)
-	return installConfiguration(c, false, false, true)
+	if e = installConfiguration(c, false, false, true); e != nil {
+		return e
+	}
+	autoProfileAfterCreate(existingAutoReverseBackend(c), autoTCPBudgetProfile)
+	autoUDPProfileAfterCreate(existingAutoUDPBackend(c), autoUDPBudgetProfile)
+	return nil
 }
 func installConfiguration(c Config, ephemeral, preserveState, newOnly bool) error {
 	if e := ensureRoot(); e != nil {
@@ -988,6 +993,12 @@ func setupClient(expectedMode ...string) error {
 		title("CREATE CLIENT", "Review updated local settings")
 		showConfigReview(c)
 	}
+	if existingAutoReverseBackend(c) {
+		text("  Host TCP profile: AUTO when measured RAM permits (runtime, reversible in Update).", "dim")
+	}
+	if existingAutoUDPBackend(c) {
+		text("  Host UDP profile: AUTO check near-limit usage and RAM (runtime, reversible in Update).", "dim")
+	}
 	if !confirm("Create paired client") {
 		return errors.New("cancelled")
 	}
@@ -1375,6 +1386,14 @@ func main() {
 				log.Fatal("unexpected arguments")
 			}
 			if e := autoTCPBudgetProfile(); e != nil {
+				log.Fatal(e)
+			}
+			return
+		case "--auto-udp-budget":
+			if len(os.Args) != 2 {
+				log.Fatal("unexpected arguments")
+			}
+			if e := autoUDPBudgetProfile(); e != nil {
 				log.Fatal(e)
 			}
 			return

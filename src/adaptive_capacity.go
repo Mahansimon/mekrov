@@ -22,6 +22,7 @@ const bytesPerFlow = mib
 
 type resourceReading struct {
 	TCP             tcpMemoryReading
+	UDP             udpMemoryReading
 	MemoryAvailable uint64
 	MemoryTotal     uint64
 	FDUsed          uint64
@@ -35,6 +36,8 @@ type resourceReading struct {
 type capacityView struct {
 	TCP       tcpMemoryReading
 	TCPGuard  bool
+	UDP       udpMemoryReading
+	UDPGuard  bool
 	Mode      string
 	Used      int
 	Limit     int
@@ -63,6 +66,7 @@ func transportStreamCeiling(c Config) int {
 
 type adaptiveGate struct {
 	watchTCP           bool
+	watchUDP           bool
 	mu                 sync.Mutex
 	mode               string
 	base               int
@@ -79,6 +83,9 @@ type adaptiveGate struct {
 	tcpGuard           bool
 	tcpPressureLatched bool
 	tcpCeiling         int
+	udpGuard           bool
+	udpPressureLatched bool
+	udpCeiling         int
 }
 
 func newAdaptiveGate(c Config) *adaptiveGate {
@@ -91,7 +98,7 @@ func newAdaptiveGate(c Config) *adaptiveGate {
 		// target before the first connection is accepted.
 		base = max(base, defaultMaxStreams)
 	}
-	g := &adaptiveGate{watchTCP: c.Mode == "tcp", mode: mode, base: base, fallback: configured, limit: configured, budget: configured, reason: "configured fixed quota"}
+	g := &adaptiveGate{watchTCP: usesTCPService(c), watchUDP: watchesUDPAdmission(c), mode: mode, base: base, fallback: configured, limit: configured, budget: configured, reason: "configured fixed quota"}
 	if mode == "auto" {
 		g.reason = "waiting for resource sample"
 	}
@@ -125,7 +132,7 @@ func (g *adaptiveGate) Snapshot() capacityView {
 	defer g.mu.Unlock()
 	return capacityView{Mode: g.mode, Used: g.used, Limit: g.limit, Budget: g.budget, Reason: g.reason,
 		MemoryMiB: g.reading.MemoryAvailable / mib, FDUsed: g.reading.FDUsed, FDLimit: g.reading.FDLimit,
-		CPU: g.reading.ProcessCPU, HostCPU: g.reading.HostCPU, CPUKnown: g.reading.CPUKnown, TCP: g.reading.TCP, TCPGuard: g.tcpGuard}
+		CPU: g.reading.ProcessCPU, HostCPU: g.reading.HostCPU, CPUKnown: g.reading.CPUKnown, TCP: g.reading.TCP, TCPGuard: g.tcpGuard, UDP: g.reading.UDP, UDPGuard: g.udpGuard}
 }
 
 // The budget is deliberately conservative. Available memory and fd headroom
@@ -137,6 +144,7 @@ func (g *adaptiveGate) Update(r resourceReading) {
 	defer g.mu.Unlock()
 	g.reading = r
 	g.tcpGuard = false
+	g.udpGuard = false
 	g.sampledAt = time.Now()
 	if g.mode == "fixed" {
 		return
@@ -166,6 +174,38 @@ func (g *adaptiveGate) Update(r resourceReading) {
 		g.paused = true
 		g.reason = "memory or file descriptor reserve reached; new flows paused"
 		return
+	}
+	// UDP is a separate kernel queue budget. Freeze only new-flow growth
+	// at measured high occupancy, permit replacement under mild load, and
+	// pause new admission near exhaustion without closing existing flows.
+	if g.watchUDP {
+		u := r.UDP
+		if u.high() && !g.udpPressureLatched {
+			g.udpPressureLatched = true
+			g.udpCeiling = max(g.used, g.limit)
+		}
+		if u.recovered() {
+			g.udpPressureLatched = false
+			g.udpCeiling = 0
+		}
+		if g.udpPressureLatched {
+			g.canGrow = false
+			g.udpGuard = true
+			if u.Known {
+				g.paused = u.hard()
+			}
+			g.budget = min(g.budget, max(g.used, g.udpCeiling))
+			g.limit = g.budget
+			g.reason = "kernel UDP budget high; flow growth frozen"
+			if !u.Known {
+				g.reason = "UDP memory sample unavailable; growth paused"
+			} else if g.paused {
+				g.reason = "kernel UDP upper budget near; new flows paused"
+			}
+			if g.paused {
+				return
+			}
+		}
 	}
 	if g.watchTCP && !r.TCP.Known && g.tcpPressureLatched {
 		g.canGrow = false
@@ -244,10 +284,13 @@ func (g *adaptiveGate) Update(r resourceReading) {
 	}
 	g.hotSamples = 0
 	g.paused = false
-	g.canGrow = r.CPUKnown
+	g.canGrow = r.CPUKnown && !g.udpGuard
 	g.reason = "resource headroom available"
 	if g.tcpGuard {
 		g.reason = "kernel TCP budget guard; limited new flow growth"
+	}
+	if g.udpGuard {
+		g.reason = "kernel UDP budget high; flow growth frozen"
 	}
 	if !r.CPUKnown {
 		g.reason = "CPU sample pending; growth paused"
@@ -379,6 +422,7 @@ func hostCPUTicks() (uint64, uint64, bool) {
 func (p *resourceSampler) Read() resourceReading {
 	var r resourceReading
 	r.TCP = readTCPMemory()
+	r.UDP = readUDPMemory()
 	if r.TCP.EventsKnown {
 		r.TCP.NewPressure = p.tcpEventsKnown && r.TCP.PressureEvents > p.lastTCPPressureEvents
 		p.tcpEventsKnown = true

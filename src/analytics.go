@@ -37,6 +37,12 @@ type analyticsPoint struct {
 	TCPMemoryMiB     *uint64  `json:"tcp_memory_mib,omitempty"`
 	TCPPressureMiB   *uint64  `json:"tcp_pressure_mib,omitempty"`
 	TCPBudgetGuard   bool     `json:"tcp_budget_guard,omitempty"`
+	UDPMemoryMiB     *uint64  `json:"udp_memory_mib,omitempty"`
+	UDPBudgetMiB     *uint64  `json:"udp_budget_mib,omitempty"`
+	UDPBudgetGuard   bool     `json:"udp_budget_guard,omitempty"`
+	UDPHostRXErrors  *uint64  `json:"udp_host_rx_errors,omitempty"`
+	UDPHostTXErrors  *uint64  `json:"udp_host_tx_errors,omitempty"`
+	UDPHostMemErrors *uint64  `json:"udp_host_mem_errors,omitempty"`
 	PeerWindowKiB    *float64 `json:"peer_window_kib,omitempty"`
 	PendingOpens     int      `json:"pending_opens,omitempty"`
 	PendingOpenLimit int      `json:"pending_open_limit,omitempty"`
@@ -122,6 +128,9 @@ func analyticsFromStats(s Stats, at time.Time) analyticsPoint {
 	p.TCPMemoryMiB = s.TCPMemoryMiB
 	p.TCPPressureMiB = s.TCPPressureMiB
 	p.TCPBudgetGuard = s.TCPBudgetGuard
+	p.UDPMemoryMiB, p.UDPBudgetMiB = s.UDPMemoryMiB, s.UDPBudgetMiB
+	p.UDPBudgetGuard = s.UDPBudgetGuard
+	p.UDPHostRXErrors, p.UDPHostTXErrors, p.UDPHostMemErrors = s.UDPHostRXErrors, s.UDPHostTXErrors, s.UDPHostMemErrors
 	p.PendingOpens = s.PendingOpens
 	p.PendingOpenLimit = s.PendingOpenLimit
 	if s.CapacityCPUKnown && validMetric(s.CapacityCPU) {
@@ -509,6 +518,18 @@ func analyticsLiveRender(name string, pts []analyticsPoint) {
 		if p.TCPBudgetGuard {
 			text("  TCP memory guard active", "gold")
 		}
+	}
+	if p.UDPMemoryMiB != nil && p.UDPBudgetMiB != nil {
+		fmt.Printf("  Kernel UDP memory: %d / %d MiB (upper budget)\n", *p.UDPMemoryMiB, *p.UDPBudgetMiB)
+	}
+	if p.UDPBudgetGuard {
+		text("  UDP memory guard active", "gold")
+	}
+	if p.UDPHostRXErrors != nil && p.UDPHostTXErrors != nil {
+		fmt.Printf("  Host UDPv4 buffer errors (total): RX %d · TX %d\n", *p.UDPHostRXErrors, *p.UDPHostTXErrors)
+	}
+	if p.UDPHostMemErrors != nil {
+		fmt.Printf("  Host UDPv4 memory errors (total): %d\n", *p.UDPHostMemErrors)
 	}
 	if p.PendingOpenLimit > 0 {
 		fmt.Printf("  Pending opens: %d/%d\n", p.PendingOpens, p.PendingOpenLimit)

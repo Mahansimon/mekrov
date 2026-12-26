@@ -558,6 +558,8 @@ func installFRP(f FRPConfig, ephemeral ...bool) error {
 			return fail(e)
 		}
 	}
+	autoProfileAfterCreate(!tempInstance && !exists && frpTCPBackend(f), autoTCPBudgetProfile)
+	autoUDPProfileAfterCreate(!tempInstance && !exists && frpUDPBackend(f), autoUDPBudgetProfile)
 	return nil
 }
 func frpPromptInt(label string, def, min, max int) (int, error) {
@@ -809,6 +811,12 @@ func frpAdapterMenu() error {
 		frpSummary(f)
 		if _, er := loadFRP(f.Name); er == nil {
 			text("  Existing same-name FRP instance will be backed up and replaced.", "gold")
+		}
+		if frpTCPBackend(f) {
+			text("  Host TCP profile: AUTO for a new TCP backend when RAM permits (runtime, reversible in Update).", "dim")
+		}
+		if frpUDPBackend(f) {
+			text("  Host UDP profile: AUTO check for a new backend if near-limit usage persists.", "dim")
 		}
 		if !confirm("Create FRP client") {
 			return nil

@@ -13,13 +13,13 @@
 Linux x86_64 · systemd · run on both servers:
 
 ```bash
-curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https://github.com/Mahansimon/mekrov/releases/download/v0.2.5/Mekrov-0.2.5.sh -o mekrov.sh && echo 'cd36a0bba2b244cb1f7a16bfd4dc7d7c72f6423871f6de1f278f3f83bb843f56  mekrov.sh' | sha256sum -c - && sudo bash mekrov.sh
+curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https://github.com/Mahansimon/mekrov/releases/download/v0.2.6/Mekrov-0.2.6.sh -o mekrov.sh && echo '2ea03ab4ebbd53b541d6c3021986e3aaafd790f9ec23417a369595f95db80909  mekrov.sh' | sha256sum -c - && sudo bash mekrov.sh
 ```
 
-**Offline:** download [Mekrov-0.2.5.sh](https://github.com/Mahansimon/mekrov/releases/download/v0.2.5/Mekrov-0.2.5.sh), upload the single file and run:
+**Offline:** download [Mekrov-0.2.6.sh](https://github.com/Mahansimon/mekrov/releases/download/v0.2.6/Mekrov-0.2.6.sh), upload the single file and run:
 
 ```bash
-sudo bash Mekrov-0.2.5.sh
+sudo bash Mekrov-0.2.6.sh
 ```
 
 To open Mekrov again: `sudo mekrov`.
@@ -48,7 +48,9 @@ Keep pairing links private. Open only required ports.
 
 ## Update
 
-On existing native reverse clients with AUTO capacity, v0.2.4 and later may apply a RAM-bounded **host-wide runtime TCP memory profile** during installation. It saves the previous thresholds and never writes persistent OS settings. Review or restore via Update → Kernel TCP memory profile (4). Publishing-side hosts, fresh installations and fixed capacity are not automatically tuned.
+Mekrov 0.2.6 checks a RAM-bounded **host-wide runtime TCP memory profile** after creating an eligible reverse backend and on updates. Native AUTO TCP services using any carrier, TUN with explicit TCP forwarding, and managed FRP TCP clients are eligible. The profile is host-wide, not one allocation per tunnel; the original thresholds are saved and unrelated administrator changes are not overwritten. Publishing-only hosts, native fixed-capacity sessions, pure UDP and pure TUN overlays do not trigger it. A host containing another eligible backend may still receive the shared profile. Review or restore under Update → Kernel TCP memory profile (4). The change is runtime-only and does not guarantee latency or uptime.
+
+**UDP:** eligible reverse AUTO clients with UDP services or UDP carriers, and managed FRP UDP clients/UDP carriers, automatically check the UDP host budget on creation and update. Only two measured near-limit samples plus safe RAM can justify a bounded one-time increase. A separate live admission guard freezes growth under high UDP occupancy for UDP services/exclusively UDP carriers, pausing new flows near exhaustion without evicting existing traffic. Live Analytics reports host memory and IPv4 UDP buffer-error counters, separately from tunnel drops. UDP profile review/restore is under Update → 5. No per-socket buffers or persistent sysctl files are changed; pure TCP paths are not affected by the UDP admission guard. See [Linux UDP memory parameters](https://docs.kernel.org/networking/ip-sysctl.html#udp-variables).
 
 Open `sudo mekrov` → **Update**. The updater checks the latest stable GitHub release and verifies the download. An offline update uses the same installer file. Installation does not restart active tunnels. A selected service must be restarted to load the new binary; restarting an individual tunnel briefly interrupts that tunnel. No new pairing is required for unchanged settings.
 
