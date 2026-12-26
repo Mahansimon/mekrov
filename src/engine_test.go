@@ -277,7 +277,22 @@ func TestSmartFailover(t *testing.T) {
 			break
 		}
 	}
-	l.s.Close()
+	// A native TCP route can have four independent carriers. Failing a
+	// single carrier must not force a full transport failover; fail all
+	// currently authenticated carriers for this route instead.
+	a.mu.Lock()
+	sessions := []Session{l.s}
+	if primary == "mekrov-tcp" {
+		for _, lane := range a.tcpLanes {
+			if lane != nil && lane != l {
+				sessions = append(sessions, lane.s)
+			}
+		}
+	}
+	a.mu.Unlock()
+	for _, session := range sessions {
+		session.Close()
+	}
 	deadline = time.Now().Add(8 * time.Second)
 	for time.Now().Before(deadline) {
 		if s := a.Status().Active; s != "" && s != primary {

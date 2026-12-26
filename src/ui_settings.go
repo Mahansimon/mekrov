@@ -618,9 +618,15 @@ func editCoreTunnel(n string) error {
 			if e != nil {
 				return e
 			}
-			if c.Name != old.Name {
-				return errors.New("new pair has a different name; use Create Client instead")
+			// A paired server's exported name is not necessarily our local
+			// service name. Preserve the selected local instance on re-import.
+			if c.Name != old.Name && c.Token != old.Token && c.Host != old.Host {
+				return errors.New("new pair belongs to a different peer; use Create Client instead")
 			}
+			if e = checkPairReuse(c, old.Name, names(), func(n string) (Config, error) { return loadConfig(confPath(n)) }); e != nil {
+				return e
+			}
+			c.Name = old.Name
 			c.Profile, c.MaxStreams, c.CapacityMode = old.Profile, old.MaxStreams, old.CapacityMode
 			if c.Mode == "tcp" {
 				c.FairRateMbps = old.FairRateMbps

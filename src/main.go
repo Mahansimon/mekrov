@@ -418,10 +418,28 @@ func failureEvidence(c Config, reason error) string {
 	return scrubInstallLog(c, msg)
 }
 func install(c Config, ephemeral ...bool) error {
-	return installConfiguration(c, len(ephemeral) > 0 && ephemeral[0], false)
+	return installConfiguration(c, len(ephemeral) > 0 && ephemeral[0], false, false)
 }
-func installEdited(c Config) error { return installConfiguration(c, false, true) }
-func installConfiguration(c Config, ephemeral, preserveState bool) error {
+func installEdited(c Config) error { return installConfiguration(c, false, true, false) }
+func installNew(c Config) error {
+	if e := ensureRoot(); e != nil {
+		return e
+	}
+	if e := os.MkdirAll(configRoot, 0750); e != nil {
+		return e
+	}
+	lock, e := os.OpenFile(filepath.Join(configRoot, ".create.lock"), os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW, 0600)
+	if e != nil {
+		return e
+	}
+	defer lock.Close()
+	if e = syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); e != nil {
+		return errors.New("another tunnel creation is in progress; try again after it completes")
+	}
+	defer syscall.Flock(int(lock.Fd()), syscall.LOCK_UN)
+	return installConfiguration(c, false, false, true)
+}
+func installConfiguration(c Config, ephemeral, preserveState, newOnly bool) error {
 	if e := ensureRoot(); e != nil {
 		return e
 	}
@@ -431,6 +449,16 @@ func installConfiguration(c Config, ephemeral, preserveState bool) error {
 	if c.Mode == "tun" {
 		if _, e := os.Stat("/dev/net/tun"); e != nil {
 			return errors.New("Linux TUN device unavailable on this host; no config changed")
+		}
+	}
+	if newOnly {
+		if e := validateNewName(c.Name, coreNameTaken); e != nil {
+			return e
+		}
+		if c.Role == "client" {
+			if e := checkPairReuse(c, "", names(), func(n string) (Config, error) { return loadConfig(confPath(n)) }); e != nil {
+				return e
+			}
 		}
 	}
 	p := confPath(c.Name)
@@ -451,6 +479,9 @@ func installConfiguration(c Config, ephemeral, preserveState bool) error {
 	}
 	if e = portPreflight(c, currentPID(c.Name)); e != nil {
 		return e
+	}
+	if newOnly && exists {
+		return errors.New("tunnel name already exists; use a different name. Existing tunnel unchanged")
 	}
 	if exists && !confirm("Replace selected tunnel? Backup and brief restart") {
 		return errors.New("cancelled")
@@ -774,6 +805,9 @@ func selectTunnel() (string, error) {
 		desc := ""
 		if c, err := loadConfig(confPath(n)); err == nil {
 			desc = c.Role + " · " + c.Direction + " / " + strings.ToUpper(c.Mode)
+			if c.Role == "client" {
+				desc += " · " + c.Host
+			}
 		}
 		opt(i+1, "◇", n, desc)
 	}
@@ -874,12 +908,9 @@ func setupServer() error {
 	if mode == "udp" {
 		profile = "gaming"
 	}
-	name := "mekrov"
-	if len(names()) > 0 {
-		name, e = prompt("Tunnel name", name)
-		if e != nil {
-			return e
-		}
+	name, e := chooseNewCoreName("mekrov", coreNameTaken, false)
+	if e != nil {
+		return e
 	}
 	c, e := newServer(name, host, dir, mode, profile, t, control, service, target)
 	if e != nil {
@@ -896,7 +927,7 @@ func setupServer() error {
 	if !confirm("Create tunnel") {
 		return errors.New("cancelled")
 	}
-	if e = install(c); e != nil {
+	if e = installNew(c); e != nil {
 		return e
 	}
 	title("SERVER READY", "Waiting for your authenticated peer")
@@ -932,7 +963,14 @@ func setupClient(expectedMode ...string) error {
 	if len(expectedMode) > 0 && c.Mode != expectedMode[0] {
 		return errors.New("link is not for a private TUN network")
 	}
+	if e = checkPairReuse(c, "", names(), func(n string) (Config, error) { return loadConfig(confPath(n)) }); e != nil {
+		return e
+	}
 	title("CREATE CLIENT", "Step 2/2 · Review imported settings")
+	c.Name, e = chooseNewCoreName(c.Name, coreNameTaken, true)
+	if e != nil {
+		return e
+	}
 	showConfigReview(c)
 	text("  Secret and certificate imported. No repeat entry.", "green")
 	ok, e := promptBool("Customize local settings", false)
@@ -953,7 +991,7 @@ func setupClient(expectedMode ...string) error {
 	if !confirm("Create paired client") {
 		return errors.New("cancelled")
 	}
-	if e = install(c); e != nil {
+	if e = installNew(c); e != nil {
 		return e
 	}
 	for i := 0; i < 8; i++ {
@@ -1281,7 +1319,7 @@ func privateMenu() error {
 			return e
 		}
 	}
-	n, e := prompt("Tunnel name", "private-net")
+	n, e := chooseNewCoreName("private-net", coreNameTaken, false)
 	if e != nil {
 		return e
 	}
@@ -1308,7 +1346,7 @@ func privateMenu() error {
 	if !confirm("Install TUN tunnel") {
 		return nil
 	}
-	if e = install(c); e != nil {
+	if e = installNew(c); e != nil {
 		return e
 	}
 	title("TUN SERVER READY", "Private address pair · one-link setup")
