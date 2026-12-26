@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -143,5 +144,22 @@ func TestIndependentReversePairNames(t *testing.T) {
 	}
 	if e = checkPairReuse(c1, c1.Name, []string{c1.Name, c2.Name}, load); e != nil {
 		t.Fatal(e)
+	}
+	// Additional peers use separate local names and the same backend;
+	// verify every previously opened connection after each new pair.
+	existing := []string{c1.Name, c2.Name}
+	all := append(flows, second...)
+	for i := 3; i <= 5; i++ {
+		_, _, c, p := startPair(existing)
+		if want := fmt.Sprintf("mekrov-%d", i); c.Name != want {
+			t.Fatalf("want %s, got %s", want, c.Name)
+		}
+		existing = append(existing, c.Name)
+		all = append(all, openCapacity(t, p, 4)...)
+		for j, conn := range all {
+			if e = capacityEcho(conn, i*100+j); e != nil {
+				t.Fatalf("existing connection %d failed with %d pairs: %v", j, i, e)
+			}
+		}
 	}
 }
