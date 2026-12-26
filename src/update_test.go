@@ -9,13 +9,14 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
 
 func releaseFixture(ver string, payload []byte) (updateRelease, []byte) {
 	tag := "v" + ver
-	name := "Mekrov-" + ver + ".sh"
+	name, _ := installerAssetName(ver, runtime.GOARCH)
 	sum := fmt.Sprintf("%x  %s\n", sha256.Sum256(payload), name)
 	return updateRelease{
 		Tag: tag,
@@ -256,5 +257,46 @@ func TestUpdateFirstInstallAndRefuseSymlink(t *testing.T) {
 	}
 	if e := installBundleSwap(dest, stage, previous, owner); e == nil {
 		t.Fatal("stage symlink accepted")
+	}
+}
+
+func TestUpdateSelectsExactArchitecture(t *testing.T) {
+	ver := "0.2.7"
+	tag := "v" + ver
+	amd, e := installerAssetName(ver, "amd64")
+	if e != nil || amd != "Mekrov-0.2.7.sh" {
+		t.Fatalf("amd64 compatibility: %s %v", amd, e)
+	}
+	arm, e := installerAssetName(ver, "arm64")
+	if e != nil || arm != "Mekrov-0.2.7-arm64.sh" {
+		t.Fatalf("arm64 name: %s %v", arm, e)
+	}
+	if _, e = installerAssetName(ver, "arm"); e == nil {
+		t.Fatal("32-bit ARM accepted")
+	}
+	asset := func(name string) updateAsset {
+		return updateAsset{Name: name, URL: updateReleaseURL + tag + "/" + name, Size: 50, State: "uploaded"}
+	}
+	r := updateRelease{Tag: tag, Assets: []updateAsset{asset(amd), asset(arm), asset("SHA256SUMS")}}
+	for arch, name := range map[string]string{"amd64": amd, "arm64": arm} {
+		got, e := selectStableUpdateForArch(r, "0.2.6", arch)
+		if e != nil || got == nil || got.bundle.Name != name {
+			t.Fatalf("%s wrong asset %v %v", arch, got, e)
+		}
+	}
+	sums := []byte(fmt.Sprintf("%x  %s\n%x  %s\n", sha256.Sum256([]byte("amd64")), amd, sha256.Sum256([]byte("arm64")), arm))
+	for arch, name := range map[string]string{"amd64": amd, "arm64": arm} {
+		hash, e := exactReleaseHash(sums, name)
+		if e != nil || hash != fmt.Sprintf("%x", sha256.Sum256([]byte(arch))) {
+			t.Fatalf("wrong checksum for %s", arch)
+		}
+	}
+	r.Assets = []updateAsset{asset(amd), asset("SHA256SUMS")}
+	if _, e = selectStableUpdateForArch(r, "0.2.6", "arm64"); e == nil {
+		t.Fatal("ARM accepted amd64 fallback")
+	}
+	r.Assets = []updateAsset{asset(arm), asset("SHA256SUMS")}
+	if _, e = selectStableUpdateForArch(r, "0.2.6", "amd64"); e == nil {
+		t.Fatal("amd64 accepted ARM fallback")
 	}
 }

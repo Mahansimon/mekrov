@@ -1,7 +1,18 @@
 from pathlib import Path
-import base64,hashlib,tarfile,io,lzma
+import argparse,base64,hashlib,tarfile,io,lzma,struct
+parser=argparse.ArgumentParser(description="Build an offline native Mekrov installer")
+parser.add_argument("--arch",choices=("amd64","arm64"),default="amd64")
+args=parser.parse_args()
+version="0.2.7"
+uname_arch,elf_machine,suffix={"amd64":("x86_64",62,""),"arm64":("aarch64",183,"-arm64")}[args.arch]
+filename=f"Mekrov-{version}{suffix}.sh"
 p=Path("payload")
 assert all((p/x).is_file() for x in ('mekrov','frpc','frps','README.txt','BUILD-MANIFEST.txt'))
+# Reject mixed-architecture bundles before hashing or publishing.
+for binary in ("mekrov","frpc","frps"):
+ with (p/binary).open("rb") as f: header=f.read(64)
+ if len(header)<64 or header[:6]!=b"\x7fELF\x02\x01" or struct.unpack_from("<H",header,18)[0]!=elf_machine:
+  raise SystemExit(f"{binary} is not a Linux {args.arch} ELF64 executable")
 files=[f for f in p.rglob("*") if f.is_file()]
 # Stable, private archive; standard xz compression for a single-file install.
 buf=io.BytesIO()
@@ -14,13 +25,13 @@ blob=lzma.compress(buf.getvalue(),preset=6)
 digest=hashlib.sha256(blob).hexdigest()
 hashes={a:hashlib.sha256((p/a).read_bytes()).hexdigest() for a in ('mekrov','frpc','frps')}
 head=r'''#!/usr/bin/env bash
-# Mekrov Tunnel Engine 0.2.6 — standalone offline Linux x86_64 installer.
+# Mekrov Tunnel Engine MEKROV_VERSION — standalone offline Linux MEKROV_UNAME installer.
 set -euo pipefail
 umask 077
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/sbin:/usr/local/bin
 die(){ printf 'Mekrov: %s\n' "$*" >&2; exit 1; }
 for cmd in base64 tar xz sha256sum mktemp; do command -v "$cmd" >/dev/null 2>&1 || die "Missing prerequisite: $cmd"; done
-[[ "$(uname -m)" == x86_64 && "$(uname -s)" == Linux ]] || die "Linux x86_64 only"
+[[ "$(uname -m)" == MEKROV_UNAME && "$(uname -s)" == Linux ]] || die "This bundle requires Linux MEKROV_UNAME"
 work="$(mktemp -d)"
 trap 'rm -rf -- "$work"' EXIT
 base64 -d > "$work/payload.tar.xz" <<'MEKROV_PAYLOAD'
@@ -41,7 +52,7 @@ if [[ "${1:-}" == "--verify-bundle" ]]; then
  printf 'All payload and component checksums verified.\n'; exit 0
 fi
 if [[ "${1:-}" == "--version" ]]; then "$work/files/mekrov" --version; exit 0; fi
-[[ "$EUID" == 0 ]] || die "Run: sudo bash Mekrov-0.2.6.sh"
+[[ "$EUID" == 0 ]] || die "Run: sudo bash MEKROV_FILENAME"
 [[ -d /run/systemd/system ]] || die "A running systemd host is required; no changes made"
 [[ "$#" == 0 || ( "$#" == 1 && ( "$1" == "--install-only" || "$1" == "--test-iran" || "$1" == "--test-foreign" ) ) ]] || die "Unsupported option"
 for cmd in systemctl journalctl useradd getent install readlink cmp find chown chmod ln cp mv grep id cat; do command -v "$cmd" >/dev/null 2>&1 || die "Missing host prerequisite: $cmd"; done
@@ -147,6 +158,8 @@ case "${1:-}" in
 esac
 '''
 foot=foot.replace("ARCHIVE_HASH",digest).replace("MEKROV_HASH",hashes["mekrov"]).replace("FRPC_HASH",hashes["frpc"]).replace("FRPS_HASH",hashes["frps"])
-out=Path("Mekrov-0.2.6.sh")
+head=head.replace("MEKROV_VERSION",version).replace("MEKROV_UNAME",uname_arch)
+foot=foot.replace("MEKROV_FILENAME",filename)
+out=Path(filename)
 out.write_text(head+base64.encodebytes(blob).decode().rstrip()+"\n"+foot.lstrip("\n"));out.chmod(0o755)
 print(out, out.stat().st_size, hashlib.sha256(out.read_bytes()).hexdigest())

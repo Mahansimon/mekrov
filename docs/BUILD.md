@@ -10,10 +10,11 @@ Build with the pinned Go 1.27.5 toolchain:
 cd src
 go test ./...
 go vet ./...
-CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -buildvcs=false -trimpath -ldflags="-s -w" -o mekrov .
+CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -buildvcs=false -trimpath -ldflags="-s -w" -o mekrov-amd64 .
+CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -buildvcs=false -trimpath -ldflags="-s -w" -o mekrov-arm64 .
 ```
 
-For FRP integration tests, obtain the official Linux amd64 FRP v0.72.1
+For FRP integration tests, obtain the official Linux FRP v0.72.1 matching the target architecture
 binaries, verify their published provenance, and point
 `MEKROV_FRP_TEST_DIR` at the directory containing `frpc` and `frps`.
 For an optional local endurance test (not a production VPS test):
@@ -25,8 +26,8 @@ MEKROV_SOAK_SECONDS=60 MEKROV_SOAK_SESSIONS=100 go test -run TestMekrovSoak -v -
 ## Offline distribution
 
 From the repository root, prepare `payload/` with the compiled Mekrov binary,
-the official FRP v0.72.1 Linux amd64 binaries, README, test report, build
-manifest and third-party licenses. Run `python3 scripts/pack.py`. The
+the official FRP v0.72.1 Linux binaries of the matching architecture, README, test report, build
+manifest and third-party licenses. Use `python3 scripts/pack.py --arch amd64` or `python3 scripts/pack.py --arch arm64` with that architecture's payload. The packer rejects mixed ELF architectures. The
 installer verifies its archive and component hashes during extraction.
 
 ## Compatibility and operational limits
@@ -159,3 +160,22 @@ go test -run 'TestTCPBudgetProfile|TestAutoProfileOnly|TestTCPGuardDoesNotRatche
 Profile writes and rollback are tested on temporary simulated sysctl files;
 no host-wide sysctl was changed in the local test environment. The actual
 VPS outcome must be verified via its kernel metrics and user traffic.
+
+## Cross-architecture regression
+
+To check actual mixed-architecture forwarding on an amd64 test host, build
+both Linux artifacts, provide an ARM64 user-mode runner such as
+`qemu-aarch64`, then run:
+
+```bash
+MEKROV_AMD64_BIN=/absolute/path/mekrov-amd64 \\
+MEKROV_ARM64_BIN=/absolute/path/mekrov-arm64 \\
+MEKROV_ARM64_RUNNER=/absolute/path/qemu-aarch64 \\
+go test -run TestCrossArchitectureForwarding -v
+```
+
+This checks local TCP and UDP forwarding with opposite endpoint architectures
+in both roles. QEMU is a test dependency, never part of either offline
+installer. The target host must still have a running Linux systemd and standard
+system utilities. Emulation does not prove a physical ARM host's kernel TUN
+or systemd configuration.

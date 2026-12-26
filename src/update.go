@@ -139,7 +139,22 @@ func updateRead(ctx context.Context, hc *http.Client, address, accept string, n 
 	return b, nil
 }
 
+// Preserve the legacy amd64 asset name for existing clients. An ARM64
+// updater must never select or fall back to an amd64 installer.
+func installerAssetName(ver, arch string) (string, error) {
+	switch arch {
+	case "amd64":
+		return "Mekrov-" + ver + ".sh", nil
+	case "arm64":
+		return "Mekrov-" + ver + "-arm64.sh", nil
+	default:
+		return "", errors.New("stable installer is available only for Linux amd64 and arm64")
+	}
+}
 func selectStableUpdate(r updateRelease, current string) (*stableUpdate, error) {
+	return selectStableUpdateForArch(r, current, runtime.GOARCH)
+}
+func selectStableUpdateForArch(r updateRelease, current, arch string) (*stableUpdate, error) {
 	target, err := parseUpdateVersion(r.Tag)
 	if err != nil || target.pre >= 0 || r.Draft || r.Prerelease || !strings.HasPrefix(r.Tag, "v") {
 		return nil, errors.New("latest release is not a supported stable version")
@@ -152,7 +167,10 @@ func selectStableUpdate(r updateRelease, current string) (*stableUpdate, error) 
 		return nil, nil
 	}
 	s := &stableUpdate{version: strings.TrimPrefix(r.Tag, "v")}
-	bname := "Mekrov-" + s.version + ".sh"
+	bname, err := installerAssetName(s.version, arch)
+	if err != nil {
+		return nil, err
+	}
 	expected := map[string]*updateAsset{bname: &s.bundle, "SHA256SUMS": &s.checksums}
 	for _, a := range r.Assets {
 		found := expected[a.Name]
@@ -872,8 +890,8 @@ func activateUpdateService() error {
 	return err
 }
 func getAndInstallStable() error {
-	if runtime.GOOS != "linux" || runtime.GOARCH != "amd64" {
-		return errors.New("stable installer is available only for Linux x86_64")
+	if runtime.GOOS != "linux" || (runtime.GOARCH != "amd64" && runtime.GOARCH != "arm64") {
+		return errors.New("stable installer is available only for Linux x86_64 and ARM64")
 	}
 	if err := ensureRoot(); err != nil {
 		return err

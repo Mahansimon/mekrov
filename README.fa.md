@@ -8,27 +8,36 @@
 
 ## نصب آنلاین
 
-لینوکس x86_64 با systemd؛ روی هر دو سرور اجرا کنید:
+لینوکس x86_64 یا ARM64 (aarch64) با systemd. با دستور `uname -m` معماری سرور را بررسی و نسخه مطابق آن را انتخاب کنید.
+
+**نصب x86_64**
 
 </div>
 
 ```bash
-curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https://github.com/Mahansimon/mekrov/releases/download/v0.2.6/Mekrov-0.2.6.sh -o mekrov.sh && echo '2ea03ab4ebbd53b541d6c3021986e3aaafd790f9ec23417a369595f95db80909  mekrov.sh' | sha256sum -c - && sudo bash mekrov.sh
+curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https://github.com/Mahansimon/mekrov/releases/download/v0.2.7/Mekrov-0.2.7.sh -o mekrov.sh && echo 'b00efc0d702772cd59e3a7586b260b45bd202d8b97d1f362c26f3ddcfdedb51e  mekrov.sh' | sha256sum -c - && sudo bash mekrov.sh
+```
+
+<div dir="rtl">
+
+**نصب ARM64**
+
+</div>
+
+```bash
+curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https://github.com/Mahansimon/mekrov/releases/download/v0.2.7/Mekrov-0.2.7-arm64.sh -o mekrov.sh && echo 'bac0684c583249ff0e395c93a1fa26a2d32c1f095a0b1d87225968b947f1de22  mekrov.sh' | sha256sum -c - && sudo bash mekrov.sh
 ```
 
 <div dir="rtl">
 
 ## نصب آفلاین
 
-[فایل نصب تک‌فایلی](https://github.com/Mahansimon/mekrov/releases/download/v0.2.6/Mekrov-0.2.6.sh) را دانلود و به سرور منتقل کنید. به اینترنت نیازی نیست:
+فقط فایل مناسب معماری سرور را دانلود و منتقل کنید؛ همه اجزا داخل آن هستند و نیازی به دانلود پکیج در زمان نصب نیست.
 
-</div>
+- [x86_64](https://github.com/Mahansimon/mekrov/releases/download/v0.2.7/Mekrov-0.2.7.sh): `sudo bash Mekrov-0.2.7.sh`
+- [ARM64](https://github.com/Mahansimon/mekrov/releases/download/v0.2.7/Mekrov-0.2.7-arm64.sh): `sudo bash Mekrov-0.2.7-arm64.sh`
 
-```bash
-sudo bash Mekrov-0.2.6.sh
-```
-
-<div dir="rtl">
+ARM سی‌ودوبیتی پشتیبانی نمی‌شود. سیستم باید ابزارهای پایه لینوکس و systemd را داشته باشد.
 
 ورود دوباره به منو: `sudo mekrov`
 
