@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"io/ioutil"
@@ -216,7 +217,13 @@ GET_ID:
 	if err := stream.sendWindowUpdateContext(ctx); err != nil {
 		// The SYN may already be queued. Reset only this stream, returning
 		// its inflight credit and removing all local bookkeeping.
-		_ = stream.Reset()
+		// No application operation has been sent yet. Release local
+		// bookkeeping immediately and queue the RST only within a small
+		// cleanup budget rather than blocking a cancelled Open on a
+		// congested session for its full connection-write timeout.
+		cleanup, cancel := context.WithTimeout(context.Background(), 250*time.Millisecond)
+		_ = stream.resetWithContext(cleanup)
+		cancel()
 		return nil, err
 	}
 	return stream, nil
@@ -279,11 +286,29 @@ func (s *Session) AcceptStreamWithContext(ctx context.Context) (*Stream, error) 
 		case <-ctx.Done():
 			return nil, ctx.Err()
 		case stream := <-s.acceptCh:
-			if err := stream.sendWindowUpdateContext(ctx); err != nil {
+			ackCtx := ctx
+			cancel := func() {}
+			if s.config.IsolateStreamOpenTimeout && s.config.StreamOpenTimeout > 0 {
+				// Don't let an abandoned new stream monopolize this
+				// carrier's accept loop for its full write timeout.
+				limit := s.config.StreamOpenTimeout / 2
+				if limit < 100*time.Millisecond {
+					limit = 100 * time.Millisecond
+				}
+				if limit > s.config.ConnectionWriteTimeout {
+					limit = s.config.ConnectionWriteTimeout
+				}
+				ackCtx, cancel = context.WithTimeout(ctx, limit)
+			}
+			err := stream.sendWindowUpdateContext(ackCtx)
+			cancel()
+			if err != nil {
 				if !s.config.IsolateStreamOpenTimeout {
 					return nil, err
 				}
-				_ = stream.Reset()
+				cleanup, stop := context.WithTimeout(context.Background(), 250*time.Millisecond)
+				_ = stream.resetWithContext(cleanup)
+				stop()
 				if ctx.Err() != nil {
 					return nil, ctx.Err()
 				}
@@ -515,6 +540,9 @@ func (s *Session) waitForSendErrContext(ctx context.Context, hdr header, body []
 // the send happens right here, we enforce the connection write timeout if we
 // can't queue the header to be sent.
 func (s *Session) sendNoWait(hdr header) error {
+	return s.sendNoWaitContext(context.Background(), hdr)
+}
+func (s *Session) sendNoWaitContext(ctx context.Context, hdr header) error {
 	t := timerPool.Get()
 	timer := t.(*time.Timer)
 	timer.Reset(s.config.ConnectionWriteTimeout)
@@ -532,6 +560,8 @@ func (s *Session) sendNoWait(hdr header) error {
 		return nil
 	case <-s.shutdownCh:
 		return ErrSessionShutdown
+	case <-ctx.Done():
+		return ctx.Err()
 	case <-timer.C:
 		return ErrConnectionWriteTimeout
 	}
@@ -789,10 +819,10 @@ func (s *Session) incomingStream(id uint32) error {
 	stream := newStream(s, id, streamSYNReceived)
 
 	s.streamLock.Lock()
-	defer s.streamLock.Unlock()
 
 	// Check if stream already exists
 	if _, ok := s.streams[id]; ok {
+		s.streamLock.Unlock()
 		s.logger.Printf("[ERR] yamux: duplicate stream declared")
 		if sendErr := s.sendNoWait(s.goAway(goAwayProtoErr)); sendErr != nil {
 			s.logger.Printf("[WARN] yamux: failed to send go away: %v", sendErr)
@@ -806,14 +836,29 @@ func (s *Session) incomingStream(id uint32) error {
 	// Check if we've exceeded the backlog
 	select {
 	case s.acceptCh <- stream:
+		s.streamLock.Unlock()
 		return nil
 	default:
 		// Backlog exceeded! RST the stream
 		s.logger.Printf("[WARN] yamux: backlog exceeded, forcing connection reset")
 		delete(s.streams, id)
+		s.streamLock.Unlock()
+		stream.forceClose()
 		hdr := header(make([]byte, headerSize))
 		hdr.encode(typeWindowUpdate, flagRST, id, 0)
-		return s.sendNoWait(hdr)
+		if !s.config.IsolateStreamOpenTimeout {
+			return s.sendNoWait(hdr)
+		}
+		// Backlog refusal is a per-stream event. Do not hold the map
+		// lock while a carrier writer is stalled, or reset all active
+		// streams because a rejection frame cannot be queued promptly.
+		ctx, cancel := context.WithTimeout(context.Background(), 250*time.Millisecond)
+		err := s.sendNoWaitContext(ctx, hdr)
+		cancel()
+		if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ErrConnectionWriteTimeout) {
+			return nil
+		}
+		return err
 	}
 }
 

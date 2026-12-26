@@ -15,7 +15,7 @@
 </div>
 
 ```bash
-curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https://github.com/Mahansimon/mekrov/releases/download/v0.2.7/Mekrov-0.2.7.sh -o mekrov.sh && echo 'b00efc0d702772cd59e3a7586b260b45bd202d8b97d1f362c26f3ddcfdedb51e  mekrov.sh' | sha256sum -c - && sudo bash mekrov.sh
+curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https://github.com/Mahansimon/mekrov/releases/download/v0.2.8/Mekrov-0.2.8.sh -o mekrov.sh && echo 'ba982b23b41187edfcfa3445a667fe65df249a0354432da17d4a6f85332dc959  mekrov.sh' | sha256sum -c - && sudo bash mekrov.sh
 ```
 
 <div dir="rtl">
@@ -25,7 +25,7 @@ curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https
 </div>
 
 ```bash
-curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https://github.com/Mahansimon/mekrov/releases/download/v0.2.7/Mekrov-0.2.7-arm64.sh -o mekrov.sh && echo 'bac0684c583249ff0e395c93a1fa26a2d32c1f095a0b1d87225968b947f1de22  mekrov.sh' | sha256sum -c - && sudo bash mekrov.sh
+curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https://github.com/Mahansimon/mekrov/releases/download/v0.2.8/Mekrov-0.2.8-arm64.sh -o mekrov.sh && echo 'fb92bdf3db66e31bbf54cd8a14c6da836f627d3b4d12bc7d0c4453fc130b2714  mekrov.sh' | sha256sum -c - && sudo bash mekrov.sh
 ```
 
 <div dir="rtl">
@@ -34,14 +34,14 @@ curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https
 
 فقط فایل مناسب معماری سرور را دانلود و منتقل کنید؛ همه اجزا داخل آن هستند و نیازی به دانلود پکیج در زمان نصب نیست.
 
-- [x86_64](https://github.com/Mahansimon/mekrov/releases/download/v0.2.7/Mekrov-0.2.7.sh): `sudo bash Mekrov-0.2.7.sh`
-- [ARM64](https://github.com/Mahansimon/mekrov/releases/download/v0.2.7/Mekrov-0.2.7-arm64.sh): `sudo bash Mekrov-0.2.7-arm64.sh`
+- [x86_64](https://github.com/Mahansimon/mekrov/releases/download/v0.2.8/Mekrov-0.2.8.sh): `sudo bash Mekrov-0.2.8.sh`
+- [ARM64](https://github.com/Mahansimon/mekrov/releases/download/v0.2.8/Mekrov-0.2.8-arm64.sh): `sudo bash Mekrov-0.2.8-arm64.sh`
 
 ARM سی‌ودوبیتی پشتیبانی نمی‌شود. سیستم باید ابزارهای پایه لینوکس و systemd را داشته باشد.
 
 ورود دوباره به منو: `sudo mekrov`
 
-در تونل TCP اختصاصی، وقتی هر دو طرف سازگار باشند، اتصال‌ها بین حداکثر چهار کانال مستقل تقسیم می‌شوند. کنترل تطبیقی سرعت فقط هنگام ازدحام فعال می‌شود؛ اتصال‌های کانال قطع‌شده قابل انتقال نیستند. محافظ داخلی حافظه TCP و صف اتصال‌های در انتظار تنظیمات سراسری را تغییر نمی‌دهند. از نسخه ۰٫۲٫۶، هنگام ساخت و آپدیت کلاینت ریورسِ دارای سرویس TCP با ظرفیت AUTO، در همه ترنسپورت‌ها، TUN با فوروارد TCP و FRP با پروکسی TCP، در صورت کافی بودن RAM پروفایل موقت و سراسری حافظه TCP بررسی و در صورت نیاز اعمال می‌شود. UDP خالص، TUN بدون فوروارد TCP، میزبان صرفاً منتشرکننده و ظرفیت Fixed در موتور اصلی به‌تنهایی این تغییر را فعال نمی‌کنند. این تنظیم برای کل میزبان است، نه به‌ازای هر تانل. مقدار قبلی حفظ می‌شود و از گزینه ۴ منوی Update قابل بازگردانی است؛ تضمین پینگ یا عدم قطعی نیست.
+در تونل TCP اختصاصی، وقتی هر دو طرف سازگار باشند، اتصال‌ها بین حداکثر چهار کانال مستقل تقسیم می‌شوند. کنترل تطبیقی سرعت بر اساس ارسال تأییدشدهٔ فعلی و اولویت محدود درخواست‌های کوچک، انتظار پشت ترافیک حجیم را کاهش می‌دهد؛ اتصال‌های کانال قطع‌شده قابل انتقال نیستند. تحلیل زنده RTT واقعی TCP و تأخیر پروب تانل را جدا نشان می‌دهد. محافظ داخلی حافظه TCP و صف اتصال‌های در انتظار تنظیمات سراسری را تغییر نمی‌دهند. از نسخه ۰٫۲٫۶، هنگام ساخت و آپدیت کلاینت ریورسِ دارای سرویس TCP با ظرفیت AUTO، در همه ترنسپورت‌ها، TUN با فوروارد TCP و FRP با پروکسی TCP، در صورت کافی بودن RAM پروفایل موقت و سراسری حافظه TCP بررسی و در صورت نیاز اعمال می‌شود. UDP خالص، TUN بدون فوروارد TCP، میزبان صرفاً منتشرکننده و ظرفیت Fixed در موتور اصلی به‌تنهایی این تغییر را فعال نمی‌کنند. این تنظیم برای کل میزبان است، نه به‌ازای هر تانل. مقدار قبلی حفظ می‌شود و از گزینه ۴ منوی Update قابل بازگردانی است؛ تضمین پینگ یا عدم قطعی نیست.
 
 **UDP:** برای کلاینت‌های ریورس AUTO دارای سرویس یا ترنسپورت UDP و کلاینت‌های FRP واجد شرایط، هنگام ساخت و آپدیت حافظه UDP جداگانه بررسی می‌شود. فقط وقتی دو نمونه نزدیک سقف حافظه و RAM کافی باشند، افزایش محدود و قابل بازگشت انجام می‌شود. محافظ زنده هنگام فشار، رشد اتصال‌های جدید UDP را متوقف می‌کند بدون اینکه اتصال‌های موجود را قطع کند. حافظه میزبان و شمارنده خطای بافر IPv4 جدا از افت بسته تانل نمایش داده می‌شوند. مدیریت و بازگردانی پروفایل UDP از Update گزینه ۵؛ هیچ فایل sysctl دائمی یا اندازه بافر سوکت تغییر نمی‌کند.
 

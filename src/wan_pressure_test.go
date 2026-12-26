@@ -11,6 +11,7 @@ import (
 	"net"
 	"os"
 	"sort"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -22,6 +23,50 @@ type wanFrame struct {
 	at time.Time
 }
 
+// Freeze the traffic shaper in the fixture itself so changes to the
+// production pacer don't silently change the simulated network.
+type wanFixturePacer struct {
+	turn chan struct{}
+	rate atomic.Int64
+	next time.Time
+}
+
+func newWANFixturePacer(mbps int) *wanFixturePacer {
+	p := &wanFixturePacer{turn: make(chan struct{}, 1)}
+	p.setMbps(mbps)
+	return p
+}
+func (p *wanFixturePacer) setMbps(mbps int) { p.rate.Store(int64(mbps) * 125000) }
+func (p *wanFixturePacer) wait(ctx context.Context, n int) error {
+	select {
+	case p.turn <- struct{}{}:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	defer func() { <-p.turn }()
+	rate := p.rate.Load()
+	if rate <= 0 {
+		return ctx.Err()
+	}
+	now := time.Now()
+	earliest := now.Add(-time.Duration(int64(time.Second) * 4 * int64(16*1024-12) / rate))
+	if p.next.Before(earliest) {
+		p.next = earliest
+	}
+	target := p.next.Add(time.Duration(int64(time.Second) * int64(n) / rate))
+	if delay := time.Until(target); delay > 0 {
+		timer := time.NewTimer(delay)
+		defer timer.Stop()
+		select {
+		case <-timer.C:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	p.next = target
+	return nil
+}
+
 type wanRelay struct {
 	ln       net.Listener
 	target   string
@@ -30,7 +75,7 @@ type wanRelay struct {
 	enabled  atomic.Bool
 	epoch    time.Time
 	ids      atomic.Int32
-	down, up *fairPacer
+	down, up *wanFixturePacer
 }
 
 func newWANRelay(t *testing.T, target string) *wanRelay {
@@ -39,7 +84,7 @@ func newWANRelay(t *testing.T, target string) *wanRelay {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	r := &wanRelay{ln: ln, target: target, ctx: ctx, cancel: cancel, down: newFairPacer(35), up: newFairPacer(8)}
+	r := &wanRelay{ln: ln, target: target, ctx: ctx, cancel: cancel, down: newWANFixturePacer(35), up: newWANFixturePacer(8)}
 	t.Cleanup(func() { cancel(); ln.Close() })
 	go func() {
 		for {
@@ -81,7 +126,7 @@ func (r *wanRelay) sleep(d time.Duration) bool {
 		return false
 	}
 }
-func (r *wanRelay) pipe(src, dst net.Conn, id int32, p *fairPacer) {
+func (r *wanRelay) pipe(src, dst net.Conn, id int32, p *wanFixturePacer) {
 	queue := make(chan wanFrame, 48)
 	go func() {
 		defer close(queue)
@@ -166,9 +211,35 @@ func TestWANPeakPressure(t *testing.T) {
 		t.Skip("opt-in local WAN-like pressure fixture")
 	}
 	const users = 90
-	const slots = 1700
+	slots := 1700
+	if raw := os.Getenv("MEKROV_WAN_SLOTS"); raw != "" {
+		n, e := strconv.Atoi(raw)
+		if e != nil || n < users || n > 3000 {
+			t.Fatal("invalid fixture slots")
+		}
+		slots = n
+	}
+	drop := os.Getenv("MEKROV_WAN_RATE_DROP") == "1"
+	seconds := 30
+	if raw := os.Getenv("MEKROV_WAN_SECONDS"); raw != "" {
+		n, e := strconv.Atoi(raw)
+		if e != nil || n < 30 || n > 120 {
+			t.Fatal("invalid fixture duration")
+		}
+		seconds = n
+	}
+	recoverRate := drop && seconds >= 60 && os.Getenv("MEKROV_WAN_RATE_RECOVER") == "1"
 	control, published, target := freePort(t, false), freePort(t, false), wanBackend(t)
 	relay := newWANRelay(t, addrFor("127.0.0.1", control))
+	initialDown := 35
+	if raw := os.Getenv("MEKROV_WAN_DOWN_MBPS"); raw != "" {
+		n, e := strconv.Atoi(raw)
+		if e != nil || n < 5 || n > 100 {
+			t.Fatal("invalid fixture rate")
+		}
+		initialDown = n
+		relay.down.setMbps(n)
+	}
 	s, e := newServer("wan-test", "127.0.0.1", "reverse", "tcp", "balanced", "mekrov-tcp", control, published, target)
 	if e != nil {
 		t.Fatal(e)
@@ -176,6 +247,9 @@ func TestWANPeakPressure(t *testing.T) {
 	s.ListenHost = "127.0.0.1"
 	s.MaxStreams = 2048
 	s.CapacityMode = "fixed"
+	if slots > 2048 {
+		s.CapacityMode = "auto"
+	}
 	pair, e := makePair(s)
 	if e != nil {
 		t.Fatal(e)
@@ -186,7 +260,7 @@ func TestWANPeakPressure(t *testing.T) {
 	}
 	c.ListenHost = "127.0.0.1"
 	c.MaxStreams = 2048
-	c.CapacityMode = "fixed"
+	c.CapacityMode = s.CapacityMode
 	c.Endpoints[0].Address = relay.ln.Addr().String()
 	a, e := NewEngine(s)
 	if e != nil {
@@ -249,8 +323,36 @@ func TestWANPeakPressure(t *testing.T) {
 	firstA, firstB := a.Status().LastConnectedAt, b.Status().LastConnectedAt
 	t.Logf("established %d, carrier TCP connections %d", slots, relay.ids.Load())
 	relay.epoch = time.Now()
-	relay.enabled.Store(true)
-	until := time.Now().Add(30 * time.Second)
+	relay.enabled.Store(os.Getenv("MEKROV_WAN_NO_STALL") != "1")
+	if drop {
+		go func() {
+			if relay.sleep(8 * time.Second) {
+				relay.down.setMbps(11)
+				if recoverRate && relay.sleep(32*time.Second) {
+					relay.down.setMbps(35)
+				}
+			}
+		}()
+	}
+	until := time.Now().Add(time.Duration(seconds) * time.Second)
+	sampleStop := make(chan struct{})
+	var sampleWG sync.WaitGroup
+	sampleWG.Add(1)
+	go func() {
+		defer sampleWG.Done()
+		ticker := time.NewTicker(4 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-sampleStop:
+				return
+			case <-ticker.C:
+				sa, sb := a.Status(), b.Status()
+				t.Logf("loaded sample %.1fs: caps listener=%d backend=%d Mbps waiters=%d/%d measured delivery=%.1f/%.1f Mbps", time.Since(relay.epoch).Seconds(), sa.AutoPaceMbps, sb.AutoPaceMbps, sa.AutoPaceWaiters, sb.AutoPaceWaiters, float64(a.autoSend.measuredKbps.Load())/1000, float64(b.autoSend.measuredKbps.Load())/1000)
+			}
+		}
+	}()
+	defer func() { close(sampleStop); sampleWG.Wait() }()
 	var bulkBytes atomic.Uint64
 	var bulkErrors atomic.Int64
 	var wg sync.WaitGroup
@@ -264,11 +366,15 @@ func TestWANPeakPressure(t *testing.T) {
 			for time.Now().Before(until) {
 				c.SetDeadline(time.Now().Add(10 * time.Second))
 				if e := writeAll(c, []byte{1}); e != nil {
-					bulkErrors.Add(1)
+					if bulkErrors.Add(1) <= 3 {
+						t.Logf("bulk sender failed at %.1fs: %v", time.Since(relay.epoch).Seconds(), e)
+					}
 					return
 				}
 				if _, e := io.ReadFull(c, buf); e != nil || !bytes.Equal(buf, want) {
-					bulkErrors.Add(1)
+					if bulkErrors.Add(1) <= 3 {
+						t.Logf("bulk receiver failed at %.1fs: %v", time.Since(relay.epoch).Seconds(), e)
+					}
 					return
 				}
 				bulkBytes.Add(uint64(len(buf)))
@@ -276,6 +382,7 @@ func TestWANPeakPressure(t *testing.T) {
 		}(i)
 	}
 	var shortRTT []float64
+	var phases [3][]float64
 	shortErrors := 0
 	for time.Now().Before(until) {
 		started := time.Now()
@@ -295,7 +402,16 @@ func TestWANPeakPressure(t *testing.T) {
 		if e != nil {
 			shortErrors++
 		} else {
-			shortRTT = append(shortRTT, float64(time.Since(started))/float64(time.Millisecond))
+			sample := float64(time.Since(started)) / float64(time.Millisecond)
+			shortRTT = append(shortRTT, sample)
+			phase := 0
+			if drop && started.Sub(relay.epoch) >= 8*time.Second {
+				phase = 1
+			}
+			if recoverRate && started.Sub(relay.epoch) >= 40*time.Second {
+				phase = 2
+			}
+			phases[phase] = append(phases[phase], sample)
 		}
 		time.Sleep(150 * time.Millisecond)
 	}
@@ -306,9 +422,19 @@ func TestWANPeakPressure(t *testing.T) {
 		p50 = shortRTT[len(shortRTT)/2]
 		p95 = shortRTT[min(len(shortRTT)-1, len(shortRTT)*95/100)]
 	}
+	for i, p := range phases {
+		if len(p) > 0 {
+			sort.Float64s(p)
+			t.Logf("Phase %d: n=%d p50_ms=%.1f p95_ms=%.1f", i, len(p), p[len(p)/2], p[min(len(p)-1, len(p)*95/100)])
+		}
+	}
 	sa, sb := a.Status(), b.Status()
 	t.Logf("WAN fixture: %d bytes; bulk_errors=%d; short_ok=%d short_errors=%d p50_ms=%.1f p95_ms=%.1f; slots=%d/%d; carrier_reconnect=%t, total_tcp_carriers=%d", bulkBytes.Load(), bulkErrors.Load(), len(shortRTT), shortErrors, p50, p95, sa.StreamSlotsUsed, sb.StreamSlotsUsed, sa.LastConnectedAt != firstA || sb.LastConnectedAt != firstB, relay.ids.Load())
-	if os.Getenv("MEKROV_WAN_ASSERT") == "1" && (bulkErrors.Load() > 0 || shortErrors > 0 || sa.LastConnectedAt != firstA || sb.LastConnectedAt != firstB || len(shortRTT) < 5 || bulkBytes.Load() < 60_000_000) {
+	minBytes := uint64(60_000_000)
+	if drop || initialDown < 25 {
+		minBytes = 20_000_000
+	}
+	if os.Getenv("MEKROV_WAN_ASSERT") == "1" && (bulkErrors.Load() > 0 || shortErrors > 0 || sa.LastConnectedAt != firstA || sb.LastConnectedAt != firstB || len(shortRTT) < 5 || bulkBytes.Load() < minBytes) {
 		t.Fatal("WAN fixture regression")
 	}
 }

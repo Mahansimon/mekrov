@@ -52,7 +52,7 @@ const muxFramePayload = 16*1024 - 12
 func tuneCarrierTCP(tc *net.TCPConn) {
 	_ = tc.SetNoDelay(true)
 	if raw, err := tc.SyscallConn(); err == nil {
-		_ = raw.Control(func(fd uintptr) { _ = unix.SetsockoptInt(int(fd), unix.IPPROTO_TCP, unix.TCP_NOTSENT_LOWAT, 64*1024) })
+		_ = raw.Control(func(fd uintptr) { _ = unix.SetsockoptInt(int(fd), unix.IPPROTO_TCP, unix.TCP_NOTSENT_LOWAT, 32*1024) })
 	}
 }
 

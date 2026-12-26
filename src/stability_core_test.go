@@ -394,3 +394,37 @@ func TestFairNativeTCPForwarding(t *testing.T) {
 		t.Fatalf("bad rate/accounting: %+v", a.Status())
 	}
 }
+
+func TestFairPacerShortRequestBypassesBulkWaiters(t *testing.T) {
+	p := newFairPacer(1)
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	// Empty the four-chunk idle burst.
+	for i := 0; i < 5; i++ {
+		if e := p.wait(ctx, fairChunk); e != nil {
+			t.Fatal(e)
+		}
+	}
+	var wg sync.WaitGroup
+	for i := 0; i < 100; i++ {
+		wg.Add(1)
+		go func() { defer wg.Done(); _ = p.wait(ctx, fairChunk) }()
+	}
+	defer func() { cancel(); wg.Wait() }()
+	deadline := time.Now().Add(time.Second)
+	for p.waiters.Load() < 60 && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	if p.waiters.Load() < 60 {
+		t.Fatal("did not reproduce bulk backlog")
+	}
+	start := time.Now()
+	if e := p.wait(ctx, 128); e != nil {
+		t.Fatalf("short request starved behind bulk: %v", e)
+	}
+	if d := time.Since(start); d > 600*time.Millisecond {
+		t.Fatalf("short request delayed %s", d)
+	} else {
+		t.Logf("short request received token in %s with 100 bulk waiters", d)
+	}
+}

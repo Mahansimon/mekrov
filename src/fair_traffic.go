@@ -12,6 +12,10 @@ import (
 // slow socket write. No queue of payload copies and no per-user identity.
 type fairPacer struct {
 	turn           chan struct{}
+	bulkTurn       chan struct{}
+	shortTurn      chan struct{}
+	waiters        atomic.Int64
+	measuredKbps   atomic.Int64
 	next           time.Time // accessed only while holding turn
 	bytesPerSecond atomic.Int64
 }
@@ -20,12 +24,14 @@ func newFairPacer(mbps int) *fairPacer {
 	if mbps <= 0 {
 		return nil
 	}
-	p := &fairPacer{turn: make(chan struct{}, 1)}
+	p := newAutoFairPacer()
 	p.setMbps(mbps)
 	return p
 }
 
-func newAutoFairPacer() *fairPacer    { return &fairPacer{turn: make(chan struct{}, 1)} }
+func newAutoFairPacer() *fairPacer {
+	return &fairPacer{turn: make(chan struct{}, 1), bulkTurn: make(chan struct{}, 1), shortTurn: make(chan struct{}, 1)}
+}
 func (p *fairPacer) setMbps(mbps int) { p.bytesPerSecond.Store(int64(mbps) * 1000000 / 8) }
 func (p *fairPacer) mbps() int        { return int(p.bytesPerSecond.Load() * 8 / 1000000) }
 
@@ -35,6 +41,22 @@ func (p *fairPacer) wait(ctx context.Context, n int) error {
 	if p == nil || n <= 0 || p.bytesPerSecond.Load() == 0 {
 		return ctx.Err()
 	}
+	// A single candidate per class competes for the SAME rate clock. A short
+	// request never queues behind hundreds of waiting bulk writers, and a
+	// flood of short requests cannot bypass a waiting bulk candidate. The
+	// per-stream copy worker still serializes its own chunks.
+	class := p.bulkTurn
+	if n <= 1024 {
+		class = p.shortTurn
+	}
+	p.waiters.Add(1)
+	defer p.waiters.Add(-1)
+	select {
+	case class <- struct{}{}:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	defer func() { <-class }()
 	// Get a turn without holding application writes or reads behind a blocked socket.
 	select {
 	case p.turn <- struct{}{}:

@@ -1772,3 +1772,271 @@ func drainErrorsUntil(t testing.TB, errCh chan error, expect int, timeout time.D
 	}
 	t.Logf("drain took %v (timeout was %v)", time.Since(start), timeout)
 }
+
+// A carrier write can stall despite available stream window credit.
+type gatedCarrierWriter struct {
+	net.Conn
+	hold    atomic.Bool
+	blocked chan struct{}
+	release chan struct{}
+}
+
+func (g *gatedCarrierWriter) Write(b []byte) (int, error) {
+	if g.hold.Load() {
+		select {
+		case g.blocked <- struct{}{}:
+		default:
+		}
+		<-g.release
+	}
+	return g.Conn.Write(b)
+}
+func TestWriteDeadlineWhileCarrierWriterStalled(t *testing.T) {
+	rawA, rawB := net.Pipe()
+	g := &gatedCarrierWriter{Conn: rawA, blocked: make(chan struct{}, 1), release: make(chan struct{})}
+	cfg := DefaultConfig()
+	cfg.EnableKeepAlive = false
+	cfg.ConnectionWriteTimeout = 2 * time.Second
+	a, e := Client(g, cfg)
+	if e != nil {
+		t.Fatal(e)
+	}
+	b, e := Server(rawB, cfg)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer func() { close(g.release); _ = a.Close(); _ = b.Close() }()
+	s, e := a.OpenStream()
+	if e != nil {
+		t.Fatal(e)
+	}
+	p, e := b.AcceptStream()
+	if e != nil {
+		t.Fatal(e)
+	}
+	_ = p
+	g.hold.Store(true)
+	s.SetWriteDeadline(time.Now().Add(60 * time.Millisecond))
+	done := make(chan error, 1)
+	go func() { _, e := s.Write([]byte("confirmation")); done <- e }()
+	select {
+	case <-g.blocked:
+	case <-time.After(time.Second):
+		t.Fatal("did not block carrier")
+	}
+	select {
+	case e := <-done:
+		if e != ErrTimeout {
+			t.Fatalf("expected stream deadline, got %v", e)
+		}
+	case <-time.After(300 * time.Millisecond):
+		t.Fatal("stream deadline ignored while carrier stalled")
+	}
+	// Release the transport before closing the session.
+	g.hold.Store(false)
+}
+
+func TestCancelledOpenCleanupBoundedOnStalledCarrier(t *testing.T) {
+	rawA, rawB := net.Pipe()
+	cfg := DefaultConfig()
+	cfg.EnableKeepAlive = false
+	cfg.PriorityControl = true
+	cfg.ConnectionWriteTimeout = 5 * time.Second
+	cfg.AcceptBacklog = 64
+	a, e := Client(rawA, cfg)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer func() { rawB.Close(); a.Close() }()
+	const count = 32
+	errs := make(chan error, count)
+	for i := 0; i < count; i++ {
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 60*time.Millisecond)
+			defer cancel()
+			_, e := a.OpenStreamWithContext(ctx)
+			errs <- e
+		}()
+	}
+	deadline := time.After(1500 * time.Millisecond)
+	for i := 0; i < count; i++ {
+		select {
+		case e := <-errs:
+			if e == nil {
+				t.Fatal("unexpected success from blocked carrier")
+			}
+		case <-deadline:
+			t.Fatal("cancelled stream open waited for full carrier timeout")
+		}
+	}
+	if a.NumStreams() != 0 {
+		t.Fatalf("cancelled opens leaked %d streams", a.NumStreams())
+	}
+}
+
+func TestStalledAcceptACKDoesNotBlockLaterStreams(t *testing.T) {
+	rawA, rawB := net.Pipe()
+	cfg := DefaultConfig()
+	cfg.EnableKeepAlive = false
+	cfg.PriorityControl = true
+	cfg.IsolateStreamOpenTimeout = true
+	cfg.StreamOpenTimeout = 200 * time.Millisecond
+	cfg.ConnectionWriteTimeout = 4 * time.Second
+	g := &gatedCarrierWriter{Conn: rawB, blocked: make(chan struct{}, 1), release: make(chan struct{})}
+	a, e := Client(rawA, cfg)
+	if e != nil {
+		t.Fatal(e)
+	}
+	b, e := Server(g, cfg)
+	if e != nil {
+		t.Fatal(e)
+	}
+	var release sync.Once
+	unblock := func() { g.hold.Store(false); release.Do(func() { close(g.release) }) }
+	defer func() { unblock(); a.Close(); b.Close() }()
+	g.hold.Store(true)
+	first, e := a.OpenStream()
+	if e != nil {
+		t.Fatal(e)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	accepted := make(chan *Stream, 1)
+	errs := make(chan error, 1)
+	go func() {
+		v, e := b.AcceptStreamWithContext(ctx)
+		if e != nil {
+			errs <- e
+		} else {
+			accepted <- v
+		}
+	}()
+	select {
+	case <-g.blocked:
+	case <-time.After(time.Second):
+		t.Fatal("ACK did not stall")
+	}
+	deadline := time.Now().Add(400 * time.Millisecond)
+	for b.NumStreams() != 0 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if b.NumStreams() != 0 {
+		t.Fatal("abandoned ACK retained stream and blocked acceptance")
+	}
+	unblock()
+	second, e := a.OpenStream()
+	if e != nil {
+		t.Fatal(e)
+	}
+	select {
+	case v := <-accepted:
+		if v.StreamID() != second.StreamID() || v.StreamID() == first.StreamID() {
+			t.Fatal("wrong stream accepted")
+		}
+	case e := <-errs:
+		t.Fatal(e)
+	case <-time.After(time.Second):
+		t.Fatal("later stream blocked")
+	}
+}
+
+func TestResetWakesWriteWaitingOnCarrier(t *testing.T) {
+	rawA, rawB := net.Pipe()
+	cfg := DefaultConfig()
+	cfg.EnableKeepAlive = false
+	cfg.PriorityControl = true
+	cfg.ConnectionWriteTimeout = 4 * time.Second
+	g := &gatedCarrierWriter{Conn: rawA, blocked: make(chan struct{}, 1), release: make(chan struct{})}
+	a, e := Client(g, cfg)
+	if e != nil {
+		t.Fatal(e)
+	}
+	b, e := Server(rawB, cfg)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer func() { close(g.release); a.Close(); b.Close() }()
+	s, e := a.OpenStream()
+	if e != nil {
+		t.Fatal(e)
+	}
+	if _, e = b.AcceptStream(); e != nil {
+		t.Fatal(e)
+	}
+	g.hold.Store(true)
+	written := make(chan error, 1)
+	go func() { _, e := s.Write([]byte("blocked")); written <- e }()
+	select {
+	case <-g.blocked:
+	case <-time.After(time.Second):
+		t.Fatal("writer not blocked")
+	}
+	reset := make(chan error, 1)
+	go func() { reset <- s.Reset() }()
+	select {
+	case e := <-reset:
+		if e != nil {
+			t.Fatal(e)
+		}
+	case <-time.After(300 * time.Millisecond):
+		t.Fatal("stream reset waited for carrier writer")
+	}
+	select {
+	case e := <-written:
+		if e == nil {
+			t.Fatal("aborted write reported success")
+		}
+	case <-time.After(300 * time.Millisecond):
+		t.Fatal("blocked stream writer not cancelled")
+	}
+	if a.IsClosed() {
+		t.Fatal("isolated reset closed session")
+	}
+}
+func TestBacklogRefusalDoesNotBlockCarrierMapOrCloseSession(t *testing.T) {
+	rawA, rawB := net.Pipe()
+	cfg := DefaultConfig()
+	cfg.EnableKeepAlive = false
+	cfg.PriorityControl = true
+	cfg.IsolateStreamOpenTimeout = true
+	cfg.AcceptBacklog = 1
+	cfg.ConnectionWriteTimeout = 4 * time.Second
+	s, e := Client(rawA, cfg)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer func() { rawB.Close(); s.Close() }()
+	if e = s.incomingStream(2); e != nil {
+		t.Fatal(e)
+	}
+	// Fill the fast queue with RSTs while the raw peer never reads.
+	for i := 0; i < 17; i++ {
+		if e = s.incomingStream(uint32(4 + i*2)); e != nil {
+			t.Fatal(e)
+		}
+	}
+	done := make(chan error, 1)
+	go func() { done <- s.incomingStream(100) }()
+	time.Sleep(10 * time.Millisecond)
+	read := make(chan int, 1)
+	go func() { read <- s.NumStreams() }()
+	select {
+	case n := <-read:
+		if n != 1 {
+			t.Fatalf("unexpected stream count %d", n)
+		}
+	case <-time.After(100 * time.Millisecond):
+		t.Fatal("blocked RST held stream map lock")
+	}
+	select {
+	case e := <-done:
+		if e != nil {
+			t.Fatalf("single backlog refusal failed session: %v", e)
+		}
+	case <-time.After(600 * time.Millisecond):
+		t.Fatal("backlog refusal exceeded short cleanup bound")
+	}
+	if s.IsClosed() {
+		t.Fatal("session closed by backlog refusal")
+	}
+}

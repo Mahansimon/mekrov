@@ -142,30 +142,74 @@ func carrierTCP(s Session) *net.TCPConn {
 	}
 	return nil
 }
-func carrierWindowSample(s Session) (uint32, uint32, bool) {
+
+type carrierPathReading struct {
+	rttMs                float64
+	acked, sent, retrans uint64
+	wnd, notsent         uint32
+}
+
+func carrierTCPSample(s Session) (carrierPathReading, bool) {
 	tcp := carrierTCP(s)
 	if tcp == nil {
-		return 0, 0, false
+		return carrierPathReading{}, false
 	}
-	raw, e := tcp.SyscallConn()
-	if e != nil {
-		return 0, 0, false
+	raw, err := tcp.SyscallConn()
+	if err != nil {
+		return carrierPathReading{}, false
 	}
-	var wnd, notsent uint32
+	var sample carrierPathReading
 	var known bool
 	_ = raw.Control(func(fd uintptr) {
 		info, e := unix.GetsockoptTCPInfo(int(fd), unix.IPPROTO_TCP, unix.TCP_INFO)
-		// Older kernels may not expose Snd_wnd. Do not label its zero
-		// value as a measurement in that case.
-		if e == nil && info.Snd_wnd > 0 {
-			wnd = info.Snd_wnd
-			notsent = info.Notsent_bytes
-			known = true
+		if e != nil || info.Rtt == 0 {
+			return
 		}
+		sample = carrierPathReading{rttMs: float64(info.Rtt) / 1000, acked: info.Bytes_acked, sent: info.Bytes_sent, retrans: info.Bytes_retrans, wnd: info.Snd_wnd, notsent: info.Notsent_bytes}
+		known = true
 	})
-	return wnd, notsent, known
+	return sample, known
+}
+func carrierWindowSample(s Session) (uint32, uint32, bool) {
+	path, ok := carrierTCPSample(s)
+	// Older kernels may not expose Snd_wnd; zero is not a measurement.
+	return path.wnd, path.notsent, ok && path.wnd > 0
 }
 func measuredPeerWindow(s Session) (uint32, bool) {
 	wnd, _, known := carrierWindowSample(s)
 	return wnd, known
+}
+
+// Physical TCP measurements are distinct from the authenticated multiplexed
+// health probe; retransmitted byte ratio is cumulative, not packet loss.
+func addTCPPathMetrics(route *RouteState, sessions []Session) {
+	var rtt float64
+	var count int
+	var sent, retrans, notsent uint64
+	var minWindow uint32
+	for _, s := range sessions {
+		p, ok := carrierTCPSample(s)
+		if !ok {
+			continue
+		}
+		rtt += p.rttMs
+		count++
+		sent += p.sent
+		retrans += p.retrans
+		notsent += uint64(p.notsent)
+		if p.wnd > 0 && (minWindow == 0 || p.wnd < minWindow) {
+			minWindow = p.wnd
+		}
+	}
+	if count == 0 {
+		return
+	}
+	route.TCPPathRTTMs = pointer(rtt / float64(count))
+	route.TCPNotSentKiB = pointer(float64(notsent) / 1024)
+	if minWindow > 0 {
+		route.PeerWindowKiB = pointer(float64(minWindow) / 1024)
+	}
+	if sent > 0 {
+		route.TCPRetransPct = pointer(float64(retrans) * 100 / float64(sent))
+	}
 }

@@ -42,9 +42,11 @@ type Stream struct {
 	controlErr     chan error
 	controlHdrLock sync.Mutex
 
-	sendHdr  header
-	sendErr  chan error
-	sendLock sync.Mutex
+	sendHdr     header
+	sendErr     chan error
+	sendLock    sync.Mutex
+	writeCtx    context.Context
+	writeCancel context.CancelFunc
 
 	recvNotifyCh chan struct{}
 	sendNotifyCh chan struct{}
@@ -77,6 +79,7 @@ func newStream(session *Session, id uint32, state streamState) *Stream {
 		sendNotifyCh: make(chan struct{}, 1),
 		establishCh:  make(chan struct{}, 1),
 	}
+	s.writeCtx, s.writeCancel = context.WithCancel(context.Background())
 	s.readDeadline.Store(time.Time{})
 	s.writeDeadline.Store(time.Time{})
 	return s
@@ -180,6 +183,8 @@ func (s *Stream) write(b []byte) (n int, err error) {
 	var flags uint16
 	var max uint32
 	var body []byte
+	var sendCtx context.Context
+	var cancel context.CancelFunc
 START:
 	s.stateLock.Lock()
 	switch s.state {
@@ -212,11 +217,31 @@ START:
 
 	// Send the header
 	s.sendHdr.encode(typeData, flags, s.id, max)
-	if err = s.session.waitForSendErr(s.sendHdr, body, s.sendErr); err != nil {
-		if errors.Is(err, ErrSessionShutdown) || errors.Is(err, ErrConnectionWriteTimeout) {
-			// Message left in ready queue, header re-use is unsafe.
+	// A stream's write deadline must also cover waiting for the carrier
+	// writer, not only waiting for window credit. In particular a tiny
+	// backend confirmation must not wait for the full session timeout.
+	sendCtx = s.writeCtx
+	cancel = func() {}
+	if deadline := s.writeDeadline.Load().(time.Time); !deadline.IsZero() {
+		sendCtx, cancel = context.WithDeadline(sendCtx, deadline)
+	}
+	err = s.session.waitForSendErrContext(sendCtx, s.sendHdr, body, s.sendErr)
+	cancel()
+	if err != nil {
+		if errors.Is(err, ErrSessionShutdown) || errors.Is(err, ErrConnectionWriteTimeout) ||
+			errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+			// A queued frame may still own the old header/response channel.
 			s.sendHdr = header(make([]byte, headerSize))
 			s.sendErr = make(chan error, 1)
+		}
+		if errors.Is(err, context.DeadlineExceeded) {
+			return 0, ErrTimeout
+		}
+		if errors.Is(err, context.Canceled) && s.writeCtx.Err() != nil {
+			if s.session.IsClosed() {
+				return 0, ErrSessionShutdown
+			}
+			return 0, ErrConnectionReset
 		}
 		return 0, err
 	}
@@ -270,7 +295,14 @@ func (s *Stream) sendFlags() uint16 {
 // sendWindowUpdate potentially sends a window update enabling
 // further writes to take place. Must be invoked with the lock.
 func (s *Stream) sendWindowUpdate() error {
-	return s.sendWindowUpdateContext(context.Background())
+	err := s.sendWindowUpdateContext(s.writeCtx)
+	if errors.Is(err, context.Canceled) && s.writeCtx.Err() != nil {
+		if s.session.IsClosed() {
+			return ErrSessionShutdown
+		}
+		return ErrConnectionReset
+	}
+	return err
 }
 func (s *Stream) sendWindowUpdateContext(ctx context.Context) error {
 	s.controlHdrLock.Lock()
@@ -407,12 +439,16 @@ SEND_CLOSE:
 
 // Reset aborts exactly this stream with the existing yamux RST wire signal.
 func (s *Stream) Reset() error {
+	return s.resetWithContext(context.Background())
+}
+func (s *Stream) resetWithContext(ctx context.Context) error {
 	s.stateLock.Lock()
 	if s.state == streamReset || s.state == streamClosed {
 		s.stateLock.Unlock()
 		return nil
 	}
 	s.state = streamReset
+	s.writeCancel()
 	if s.closeTimer != nil {
 		s.closeTimer.Stop()
 		s.closeTimer = nil
@@ -427,7 +463,7 @@ func (s *Stream) Reset() error {
 	defer s.sendLock.Unlock()
 	hdr := header(make([]byte, headerSize))
 	hdr.encode(typeWindowUpdate, flagRST, s.id, 0)
-	return s.session.sendNoWait(hdr)
+	return s.session.sendNoWaitContext(ctx, hdr)
 }
 
 // closeTimeout is called after StreamCloseTimeout during a close to
@@ -451,6 +487,7 @@ func (s *Stream) closeTimeout() {
 func (s *Stream) forceClose() {
 	s.stateLock.Lock()
 	s.state = streamClosed
+	s.writeCancel()
 	s.stateLock.Unlock()
 	s.notifyWaiting()
 }
@@ -507,6 +544,7 @@ func (s *Stream) processFlags(flags uint16) error {
 	}
 	if flags&flagRST == flagRST {
 		s.state = streamReset
+		s.writeCancel()
 		closeStream = true
 		s.notifyWaiting()
 	}

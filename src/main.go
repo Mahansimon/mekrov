@@ -693,7 +693,10 @@ func showStatus(s Stats, embedded ...bool) {
 		}
 		fmt.Println(color("  ◆ ", col, true) + color(transLabel(r.Transport)+"  "+state, col, true))
 		if r.Online && r.Sent > 0 {
-			fmt.Printf("    RTT %.1f ms · Jitter %.1f ms\n", r.RTT, r.Jitter)
+			fmt.Printf("    Probe RTT %.1f ms · Jitter %.1f ms\n", r.RTT, r.Jitter)
+			if r.TCPPathRTTMs != nil {
+				fmt.Printf("    TCP path RTT %.1f ms\n", *r.TCPPathRTTMs)
+			}
 			fmt.Println("    " + qualityBar(r))
 			fmt.Printf("    Probe loss %.1f%% (%d probes)\n", r.Loss, r.Sent)
 		} else {

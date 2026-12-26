@@ -179,3 +179,47 @@ in both roles. QEMU is a test dependency, never part of either offline
 installer. The target host must still have a running Linux systemd and standard
 system utilities. Emulation does not prove a physical ARM host's kernel TUN
 or systemd configuration.
+
+## Peak bandwidth collapse and short-request priority
+
+The local WAN-like fixture reproduces a changing shared bottleneck and an
+ordered stall on a carrier, using an independent test shaper rather than the
+production pacer. For example, from `src/`:
+
+```bash
+MEKROV_WAN_TEST=1 MEKROV_WAN_ASSERT=1 MEKROV_WAN_RATE_DROP=1 \
+MEKROV_WAN_RATE_RECOVER=1 MEKROV_WAN_SECONDS=60 MEKROV_WAN_SLOTS=2600 \
+go test -run TestWANPeakPressure -v -timeout 180s
+```
+
+The 0.2.7 baseline (30-second profile) reproduced multi-second short-response
+latency: p50 5565.4 ms, p95 6234.8 ms, with 69,009,408 verified bulk bytes.
+The final 0.2.8 60-second collapse/recovery profile used 2,600 established TCP
+sessions, 90 bulk-active flows, 35→11→35 Mbps down, 8 Mbps up, simulated 150 ms
+propagation and intermittent ordered stalls. It verified 124,059,648 bulk bytes,
+70 short requests, zero transfer errors, and no full carrier-group reconnect.
+Short-response p50 was 309.1 ms, p95 2304.3 ms; during recovery, p50 308.4 ms,
+p95 323.5 ms. These are different-duration profiles; the numbers are not a
+like-for-like throughput benchmark. A separate static 11 Mbps test with 2,600
+sessions and 90 bulk-active flows verified 42,991,616 bulk bytes and 29 short
+requests without transfer errors or a full group reconnect; p50 320.7 ms and
+p95 4287.8 ms. Earlier candidates were rejected for bulk timeouts and an
+adaptive-rate self-ratchet.
+
+The controller distinguishes its own rate cap from measured carrier delivery,
+leaves drain headroom during abrupt collapse, and recovers based on fresh
+measurements. Short and bulk writers share one rate clock. Bounded mux write,
+open, ACK and reset handling isolate congestion to the affected stream. New
+streams can attempt one alternate carrier before sending any application data.
+No established flow is replayed. Physical TCP RTT and application-level probe
+latency are separate metrics. No kernel sysctl, session ceiling, authentication,
+or wire protocol is changed.
+
+The remaining latency tail includes simulated ordered network stalls. These are
+controlled data-path measurements, not guaranteed WAN throughput or latency.
+
+The full native engine and mux race-enabled suites, FRP integration, Go vet,
+ARM64 targeted tests under QEMU, and mixed-architecture TCP/UDP forwarding
+passed. An additional all-active test grew from a quota of 512 to 2,600
+sessions and verified 1,259,913,216 bytes per direction over 60 seconds with
+no carrier reconnect. Both offline bundles passed component SHA-256 checks.

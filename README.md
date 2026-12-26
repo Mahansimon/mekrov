@@ -14,18 +14,18 @@ Linux x86_64 (amd64) or aarch64 (ARM64) · systemd. Check your server with `unam
 
 **Online · x86_64**
 ```bash
-curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https://github.com/Mahansimon/mekrov/releases/download/v0.2.7/Mekrov-0.2.7.sh -o mekrov.sh && echo 'b00efc0d702772cd59e3a7586b260b45bd202d8b97d1f362c26f3ddcfdedb51e  mekrov.sh' | sha256sum -c - && sudo bash mekrov.sh
+curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https://github.com/Mahansimon/mekrov/releases/download/v0.2.8/Mekrov-0.2.8.sh -o mekrov.sh && echo 'ba982b23b41187edfcfa3445a667fe65df249a0354432da17d4a6f85332dc959  mekrov.sh' | sha256sum -c - && sudo bash mekrov.sh
 ```
 
 **Online · ARM64**
 ```bash
-curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https://github.com/Mahansimon/mekrov/releases/download/v0.2.7/Mekrov-0.2.7-arm64.sh -o mekrov.sh && echo 'bac0684c583249ff0e395c93a1fa26a2d32c1f095a0b1d87225968b947f1de22  mekrov.sh' | sha256sum -c - && sudo bash mekrov.sh
+curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https://github.com/Mahansimon/mekrov/releases/download/v0.2.8/Mekrov-0.2.8-arm64.sh -o mekrov.sh && echo 'fb92bdf3db66e31bbf54cd8a14c6da836f627d3b4d12bc7d0c4453fc130b2714  mekrov.sh' | sha256sum -c - && sudo bash mekrov.sh
 ```
 
 **Offline:** download one matching file, transfer it to the server and run:
 
-- x86_64: [Mekrov-0.2.7.sh](https://github.com/Mahansimon/mekrov/releases/download/v0.2.7/Mekrov-0.2.7.sh) — `sudo bash Mekrov-0.2.7.sh`
-- ARM64: [Mekrov-0.2.7-arm64.sh](https://github.com/Mahansimon/mekrov/releases/download/v0.2.7/Mekrov-0.2.7-arm64.sh) — `sudo bash Mekrov-0.2.7-arm64.sh`
+- x86_64: [Mekrov-0.2.8.sh](https://github.com/Mahansimon/mekrov/releases/download/v0.2.8/Mekrov-0.2.8.sh) — `sudo bash Mekrov-0.2.8.sh`
+- ARM64: [Mekrov-0.2.8-arm64.sh](https://github.com/Mahansimon/mekrov/releases/download/v0.2.8/Mekrov-0.2.8-arm64.sh) — `sudo bash Mekrov-0.2.8-arm64.sh`
 
 All components are bundled; installation requires no network download on a Linux host with the standard system utilities and systemd. 32-bit ARM is not supported.
 
@@ -48,7 +48,7 @@ Keep pairing links private. Open only required ports.
 - Native direct/reverse TCP and UDP forwarding, with one-link pairing.
 - Mekrov TCP, TCP/TLS, WSS, HTTP/2, HTTP/3, QUIC, DTLS and KCP; Smart Tunneling, gaming profiles, TUN and FRP.
 - Authenticated Noise encryption and optional TLS hybrid key exchange on supported carriers.
-- Native TCP tunnels with compatible peers automatically distribute connections across up to four authenticated carriers. Adaptive send pacing manages local queue pressure; individual flows on a failed carrier cannot migrate.
+- Native TCP tunnels with compatible peers automatically distribute connections across up to four authenticated carriers. Adaptive pacing follows current acknowledged delivery rather than a historical peak; bounded short-request priority reduces waiting behind bulk writers. Individual flows on a failed carrier cannot migrate. Live Analytics separates kernel TCP RTT from tunnel probe latency and labels cumulative retransmitted-byte ratio.
 - Resource-aware AUTO admission; measured RAM, CPU, descriptor and Linux TCP memory headroom. Bounded loopback buffers and pending stream setup protect the existing carriers without changing host sysctls. Optional per-direction shared TCP bandwidth limit.
 - Live analytics and sampled history for native tunnels, diagnostics, peer recovery and encrypted portable configuration backup (native/TUN/FRP).
 - Built-in stable-release update, verified offline installer and local binary rollback.

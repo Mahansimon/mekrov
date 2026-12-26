@@ -256,3 +256,39 @@ func TestTCPGuardDoesNotRatchetWithChurn(t *testing.T) {
 		t.Fatal("did not recover after budget relief")
 	}
 }
+
+func TestTCPPathMetricsSeparateFromTunnelProbe(t *testing.T) {
+	a, b, p := capacityPair(t, "mekrov-tcp", 256)
+	waitLanes(t, a, 4)
+	waitLanes(t, b, 4)
+	cs := openCapacity(t, p, 8)
+	for i, c := range cs {
+		if err := capacityEcho(c, i+99); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, e := range []*Engine{a, b} {
+		stats := e.Status()
+		for _, route := range stats.Routes {
+			if route.Transport != "mekrov-tcp" || !route.Online {
+				continue
+			}
+			point := analyticsFromStats(stats, time.Now())
+			if route.TCPPathRTTMs == nil {
+				// TCP_INFO may be unavailable in user-mode emulation or
+				// older kernels. The fallback must not fabricate a zero.
+				if route.TCPNotSentKiB != nil || point.TCPPathRTTMs != nil {
+					t.Fatal("unavailable TCP metrics were fabricated")
+				}
+				t.Log("kernel TCP_INFO unavailable; missing-value fallback verified")
+				continue
+			}
+			if *route.TCPPathRTTMs <= 0 || route.TCPNotSentKiB == nil {
+				t.Fatalf("invalid measured TCP metrics: %+v", route)
+			}
+			if point.TCPPathRTTMs == nil || *point.TCPPathRTTMs != *route.TCPPathRTTMs {
+				t.Fatal("physical metrics not preserved")
+			}
+		}
+	}
+}

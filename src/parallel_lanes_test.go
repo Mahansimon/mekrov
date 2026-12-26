@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"net"
 	"sync"
@@ -167,4 +168,62 @@ func TestParallelTCPLegacyFallback(t *testing.T) {
 			}
 		}
 	}
+}
+
+type retryOpenSession struct {
+	failedProbeSession
+	stream Stream
+	calls  int
+}
+
+func (s *retryOpenSession) Open(context.Context) (Stream, error) {
+	s.calls++
+	if s.stream != nil {
+		return s.stream, nil
+	}
+	return nil, context.DeadlineExceeded
+}
+func TestNativeOpenTriesOneAlternateBeforeApplication(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	one, two := net.Pipe()
+	defer one.Close()
+	defer two.Close()
+	bad := &retryOpenSession{failedProbeSession: failedProbeSession{done: make(chan struct{})}}
+	good := &retryOpenSession{failedProbeSession: failedProbeSession{done: make(chan struct{})}, stream: one}
+	a := &link{s: bad, lane: laneIdentity{Multi: true, Index: 0}, online: true, rtt: 10}
+	b := &link{s: good, lane: laneIdentity{Multi: true, Index: 1}, online: true, rtt: 20}
+	engine := &Engine{ctx: ctx, started: time.Now()}
+	engine.tcpLanes[0], engine.tcpLanes[1] = a, b
+	stream, selected, e := engine.openTCPPeer(a)
+	if e != nil || stream != one || selected != b || bad.calls != 1 || good.calls != 1 || engine.openRetryRecovered.Load() != 1 {
+		t.Fatalf("alternate failed: %v bad=%d good=%d", e, bad.calls, good.calls)
+	}
+	if a.openings.Load() != 0 || b.openings.Load() != 0 {
+		t.Fatal("pending lane reservations leaked")
+	}
+	two.SetReadDeadline(time.Now().Add(20 * time.Millisecond))
+	if _, e = two.Read(make([]byte, 1)); e == nil {
+		t.Fatal("application bytes sent during retry")
+	}
+	for _, s := range []Session{bad, good} {
+		select {
+		case <-s.Done():
+			t.Fatal("unrelated carrier closed")
+		default:
+		}
+	}
+}
+func TestLateProbeNewOpensFavorHealthyLane(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	a := &link{s: &failedProbeSession{done: make(chan struct{})}, lane: laneIdentity{Multi: true, Index: 0}, online: true, rtt: 10}
+	b := &link{s: &failedProbeSession{done: make(chan struct{})}, lane: laneIdentity{Multi: true, Index: 1}, online: true, rtt: 100}
+	e := &Engine{ctx: ctx, started: time.Now().Add(-time.Second)}
+	e.tcpLanes[0], e.tcpLanes[1] = a, b
+	a.probeStarted.Store(1)
+	if choice := e.reserveTCPLink(a, nil); choice != b {
+		t.Fatal("abnormally late lane selected for new stream")
+	}
+	b.openings.Add(-1)
 }
