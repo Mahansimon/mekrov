@@ -16,6 +16,9 @@ type fairPacer struct {
 	shortTurn      chan struct{}
 	waiters        atomic.Int64
 	measuredKbps   atomic.Int64
+	pathClear      atomic.Bool
+	probeMs        atomic.Int64
+	trialBase      atomic.Int64
 	next           time.Time // accessed only while holding turn
 	bytesPerSecond atomic.Int64
 }

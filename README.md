@@ -14,18 +14,18 @@ Linux x86_64 (amd64) or aarch64 (ARM64) · systemd. Check your server with `unam
 
 **Online · x86_64**
 ```bash
-curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https://github.com/Mahansimon/mekrov/releases/download/v0.2.8/Mekrov-0.2.8.sh -o mekrov.sh && echo '0400c9bef99b0d8e8078575c4ae5dfdc8303acf01fa2b850877786f7486b55a4  mekrov.sh' | sha256sum -c - && sudo bash mekrov.sh
+curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https://github.com/Mahansimon/mekrov/releases/download/v0.2.9/Mekrov-0.2.9.sh -o mekrov.sh && echo '319e57d9acf7d8d9d6c6270aeb715b5abded862a8b6eb4d5a0218e21c62d364c  mekrov.sh' | sha256sum -c - && sudo bash mekrov.sh
 ```
 
 **Online · ARM64**
 ```bash
-curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https://github.com/Mahansimon/mekrov/releases/download/v0.2.8/Mekrov-0.2.8-arm64.sh -o mekrov.sh && echo '7c1a03d7dfbfcd412bf419074122cf6a73449b90ce96ade15c7ecad751dd2b6e  mekrov.sh' | sha256sum -c - && sudo bash mekrov.sh
+curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https://github.com/Mahansimon/mekrov/releases/download/v0.2.9/Mekrov-0.2.9-arm64.sh -o mekrov.sh && echo '15f33daa4a4cf160528ceb09d7876fb6884df6d3b960aef19dcfcd06ec7bc0e7  mekrov.sh' | sha256sum -c - && sudo bash mekrov.sh
 ```
 
 **Offline:** download one matching file, transfer it to the server and run:
 
-- x86_64: [Mekrov-0.2.8.sh](https://github.com/Mahansimon/mekrov/releases/download/v0.2.8/Mekrov-0.2.8.sh) — `sudo bash Mekrov-0.2.8.sh`
-- ARM64: [Mekrov-0.2.8-arm64.sh](https://github.com/Mahansimon/mekrov/releases/download/v0.2.8/Mekrov-0.2.8-arm64.sh) — `sudo bash Mekrov-0.2.8-arm64.sh`
+- x86_64: [Mekrov-0.2.9.sh](https://github.com/Mahansimon/mekrov/releases/download/v0.2.9/Mekrov-0.2.9.sh) — `sudo bash Mekrov-0.2.9.sh`
+- ARM64: [Mekrov-0.2.9-arm64.sh](https://github.com/Mahansimon/mekrov/releases/download/v0.2.9/Mekrov-0.2.9-arm64.sh) — `sudo bash Mekrov-0.2.9-arm64.sh`
 
 All components are bundled; installation requires no network download on a Linux host with the standard system utilities and systemd. 32-bit ARM is not supported.
 

@@ -2126,3 +2126,84 @@ func TestCloseWriteReportsStalledFIN(t *testing.T) {
 		t.Fatal("carrier closed due to one FIN")
 	}
 }
+
+// A local SYN write is not a peer ACK. The application must be able to
+// observe the difference without consuming the open timer's notification.
+func TestWaitEstablishedBroadcastsPeerACK(t *testing.T) {
+	rawA, rawB := net.Pipe()
+	g := &gatedCarrierWriter{Conn: rawB, blocked: make(chan struct{}, 1), release: make(chan struct{})}
+	cfg := DefaultConfig()
+	cfg.EnableKeepAlive = false
+	cfg.StreamOpenTimeout = 2 * time.Second
+	cfg.IsolateStreamOpenTimeout = true
+	a, err := Client(rawA, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := Server(g, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var once sync.Once
+	unblock := func() { g.hold.Store(false); once.Do(func() { close(g.release) }) }
+	defer func() { unblock(); a.Close(); b.Close() }()
+	g.hold.Store(true)
+	s, err := a.OpenStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	peerResult := make(chan *Stream, 1)
+	acceptErr := make(chan error, 1)
+	go func() {
+		p, err := b.AcceptStream()
+		if err != nil {
+			acceptErr <- err
+		} else {
+			peerResult <- p
+		}
+	}()
+	select {
+	case <-g.blocked:
+	case <-time.After(time.Second):
+		t.Fatal("ACK did not stall")
+	}
+	ctx, stop := context.WithTimeout(context.Background(), 60*time.Millisecond)
+	err = s.WaitEstablished(ctx)
+	stop()
+	if err != context.DeadlineExceeded {
+		t.Fatalf("SYN write misreported as peer ACK: %v", err)
+	}
+	unblock()
+	ctx, stop = context.WithTimeout(context.Background(), time.Second)
+	defer stop()
+	// Two waiters plus the existing open timer must see the same ACK.
+	waiters := make(chan error, 2)
+	for i := 0; i < 2; i++ {
+		go func() { waiters <- s.WaitEstablished(ctx) }()
+	}
+	for i := 0; i < 2; i++ {
+		if err := <-waiters; err != nil {
+			t.Fatalf("ACK not broadcast: %v", err)
+		}
+	}
+	var peer *Stream
+	select {
+	case peer = <-peerResult:
+	case err = <-acceptErr:
+		t.Fatal(err)
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	defer peer.Close()
+	defer s.Close()
+	if _, err = s.Write([]byte("ok")); err != nil {
+		t.Fatal(err)
+	}
+	var got [2]byte
+	if _, err = io.ReadFull(peer, got[:]); err != nil || string(got[:]) != "ok" {
+		t.Fatalf("data failed: %q %v", got, err)
+	}
+	if a.IsClosed() || b.IsClosed() {
+		t.Fatal("unrelated carrier closed")
+	}
+}

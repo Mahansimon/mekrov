@@ -54,8 +54,10 @@ type Stream struct {
 	readDeadline  atomic.Value // time.Time
 	writeDeadline atomic.Value // time.Time
 
-	// establishCh is notified if the stream is established or being closed.
-	establishCh chan struct{}
+	// Establishment/closure is a one-shot broadcast. Both the open timer
+	// and a caller waiting for the peer ACK must observe the same event.
+	establishCh   chan struct{}
+	establishOnce sync.Once
 
 	// closeTimer is set with stateLock held to honor the StreamCloseTimeout
 	// setting on Session.
@@ -77,7 +79,7 @@ func newStream(session *Session, id uint32, state streamState) *Stream {
 		sendWindow:   initialStreamWindow,
 		recvNotifyCh: make(chan struct{}, 1),
 		sendNotifyCh: make(chan struct{}, 1),
-		establishCh:  make(chan struct{}, 1),
+		establishCh:  make(chan struct{}),
 	}
 	s.writeCtx, s.writeCancel = context.WithCancel(context.Background())
 	s.readDeadline.Store(time.Time{})
@@ -94,6 +96,29 @@ func (s *Stream) Session() *Session {
 func (s *Stream) StreamID() uint32 {
 	return s.id
 }
+
+// WaitEstablished waits for the peer's existing mux ACK, not merely the
+// local SYN write. It sends no operation or payload and can therefore be
+// abandoned safely before selecting a different authenticated carrier.
+func (s *Stream) WaitEstablished(ctx context.Context) error {
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-s.session.shutdownCh:
+		return ErrSessionShutdown
+	case <-s.establishCh:
+		s.stateLock.Lock()
+		defer s.stateLock.Unlock()
+		if s.state == streamEstablished {
+			return nil
+		}
+		if s.state == streamReset {
+			return ErrConnectionReset
+		}
+		return ErrStreamClosed
+	}
+}
+func (s *Stream) signalEstablishment() { s.establishOnce.Do(func() { close(s.establishCh) }) }
 
 // Read is used to read from the stream
 func (s *Stream) Read(b []byte) (n int, err error) {
@@ -445,9 +470,10 @@ SEND_CLOSE:
 }
 
 // Reset aborts exactly this stream with the existing yamux RST wire signal.
-func (s *Stream) Reset() error {
-	return s.resetWithContext(context.Background())
-}
+func (s *Stream) Reset() error { return s.resetWithContext(context.Background()) }
+
+// ResetContext bounds the cleanup of an unacknowledged, unused stream.
+func (s *Stream) ResetContext(ctx context.Context) error { return s.resetWithContext(ctx) }
 func (s *Stream) resetWithContext(ctx context.Context) error {
 	s.stateLock.Lock()
 	if s.state == streamReset || s.state == streamClosed {
@@ -529,7 +555,7 @@ func (s *Stream) processFlags(flags uint16) error {
 		if s.state == streamSYNSent {
 			s.state = streamEstablished
 		}
-		asyncNotify(s.establishCh)
+		s.signalEstablishment()
 		s.session.establishStream(s.id)
 	}
 	if flags&flagFIN == flagFIN {
@@ -563,7 +589,7 @@ func (s *Stream) processFlags(flags uint16) error {
 func (s *Stream) notifyWaiting() {
 	asyncNotify(s.recvNotifyCh)
 	asyncNotify(s.sendNotifyCh)
-	asyncNotify(s.establishCh)
+	s.signalEstablishment()
 }
 
 // incrSendWindow updates the size of our send window

@@ -256,3 +256,64 @@ latency tail was not eliminated.
 The full multiplexing-library race suite and exact final ARM64/QEMU
 forwarding and half-close tests also passed, followed by mixed-architecture
 TCP/UDP forwarding and fresh installer integrity checks on both architectures.
+
+## 0.2.9 persistent-rate-ceiling recovery
+
+Field report: 20.5 Mbps actual payload, 20 Mbps adaptive send ceiling,
+29 pacing waiters, four carriers, 88.9 ms physical TCP RTT and 314.6 ms
+mux probe RTT. The older controller could stay at the same cap across
+80 one-second samples. The new controller conducts a reversible 10% rate
+experiment only when independent TCP telemetry, demand and resource
+headroom support it; it keeps a higher rate only if ACKed delivery improves
+without sustained worsening of queue/RTT, otherwise restoring the previous
+cap and applying a cooldown. Operator limits and existing tunnel
+configuration are unchanged. Fixed quotas remain fixed.
+
+Reproduce a persistent elevated-probe scenario locally:
+
+```bash
+MEKROV_WAN_TEST=1 MEKROV_WAN_NO_STALL=1 MEKROV_WAN_RATE_DROP=1 \
+MEKROV_WAN_RATE_RECOVER=1 MEKROV_WAN_RECOVERY_DELAY_MS=150 \
+MEKROV_WAN_RECOVERY_MIN_MBPS=25 MEKROV_WAN_SECONDS=120 \
+MEKROV_WAN_SLOTS=2600 MEKROV_WAN_ASSERT=1 go test -run TestWANPeakPressure -v -timeout 210s
+```
+
+A prior controlled run recovered from 8 to 31.5 Mbps despite mux probe RTT
+remaining near 301 ms, with 296,288,256 verified bulk bytes and 137 short
+requests without transfer errors or carrier-group reconnect. A forced-stall
+3,000-session run had one short-request timeout, with no bulk errors or group
+reconnect. The identical rerun verified 123,404,288 bulk bytes, 82 short
+requests, and no errors or group reconnect. These controlled results do not
+guarantee production WAN capacity or uptime.
+
+### Stream establishment and abrupt-load follow-up
+
+Two deterministic regressions reproduced additional setup defects: a mux
+SYN write could be treated as an established stream before the peer ACK,
+and a low-load suspect lane could win over a healthy loaded lane. Wait for
+the existing peer mux ACK before sending the backend operation on native
+parallel lanes. On failure, cancel the unused stream within a bounded budget
+and try one alternative; no application operation or payload is replayed.
+A health-quality tier precedes the load score. This adds one round trip to
+new native parallel stream setup, not to established data transfers.
+
+A confirmed early physical queue/ACK collapse now triggers immediate drain
+headroom rather than waiting for a further probe cycle. Near-cap self-limited
+delivery still cannot ratchet the rate downward.
+
+The reconstructed 3,000-session 60-second forced ordered-stall fixture
+first had a short request timeout directly after the imposed capacity drop.
+With the immediate-drain change it verified 125,501,440 bulk bytes and 52
+short requests, zero transfer errors and zero group reconnect. Short-response
+p50/p95 were 462.7/3988.2 ms, recovery p50/p95 459.4/482.3 ms. This evidence
+is not a guarantee of zero timeouts under real WAN congestion.
+
+The same final engine passed the extended 120-second persistent RTT
+recovery fixture (2,600 sessions, 90 bulk-active flows) with 299,499,520
+verified bytes and 99 short requests, zero transfer errors or carrier-group
+reconnect. Measured delivery reached 31.6 Mbps with mux RTT near 301 ms.
+Recovery short-response p50/p95 were 907.7/914.6 ms, reflecting the added
+stream establishment RTT under the simulated 300 ms round trip. Full engine
+race regression with FRP, Go vet, ARM64 targeted and mixed-architecture
+forwarding tests passed.
+The mux race-enabled short regression suite passed (the separate very-large transfer stress test was not rerun); acknowledgement-specific race tests passed ten repetitions.

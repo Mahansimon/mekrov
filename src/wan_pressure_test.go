@@ -73,6 +73,7 @@ type wanRelay struct {
 	ctx      context.Context
 	cancel   context.CancelFunc
 	enabled  atomic.Bool
+	delayMS  atomic.Int64
 	epoch    time.Time
 	ids      atomic.Int32
 	down, up *wanFixturePacer
@@ -85,6 +86,7 @@ func newWANRelay(t *testing.T, target string) *wanRelay {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	r := &wanRelay{ln: ln, target: target, ctx: ctx, cancel: cancel, down: newWANFixturePacer(35), up: newWANFixturePacer(8)}
+	r.delayMS.Store(75)
 	t.Cleanup(func() { cancel(); ln.Close() })
 	go func() {
 		for {
@@ -147,7 +149,7 @@ func (r *wanRelay) pipe(src, dst net.Conn, id int32, p *wanFixturePacer) {
 		}
 	}()
 	for f := range queue {
-		if !r.sleep(time.Until(f.at.Add(75 * time.Millisecond))) {
+		if !r.sleep(time.Until(f.at.Add(time.Duration(r.delayMS.Load()) * time.Millisecond))) {
 			return
 		}
 		if r.enabled.Load() {
@@ -229,6 +231,22 @@ func TestWANPeakPressure(t *testing.T) {
 		seconds = n
 	}
 	recoverRate := drop && seconds >= 60 && os.Getenv("MEKROV_WAN_RATE_RECOVER") == "1"
+	recoveryDelayMS := 75
+	recoveryMinMbps := 0
+	if raw := os.Getenv("MEKROV_WAN_RECOVERY_DELAY_MS"); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n < 75 || n > 250 || !recoverRate {
+			t.Fatal("invalid recovery delay fixture")
+		}
+		recoveryDelayMS = n
+	}
+	if raw := os.Getenv("MEKROV_WAN_RECOVERY_MIN_MBPS"); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n < 1 || n > 100 || !recoverRate || seconds < 90 {
+			t.Fatal("invalid recovery throughput assertion")
+		}
+		recoveryMinMbps = n
+	}
 	control, published, target := freePort(t, false), freePort(t, false), wanBackend(t)
 	relay := newWANRelay(t, addrFor("127.0.0.1", control))
 	initialDown := 35
@@ -330,12 +348,14 @@ func TestWANPeakPressure(t *testing.T) {
 				relay.down.setMbps(11)
 				if recoverRate && relay.sleep(32*time.Second) {
 					relay.down.setMbps(35)
+					relay.delayMS.Store(int64(recoveryDelayMS))
 				}
 			}
 		}()
 	}
 	until := time.Now().Add(time.Duration(seconds) * time.Second)
 	sampleStop := make(chan struct{})
+	var recoveryPeakKbps atomic.Int64
 	var sampleWG sync.WaitGroup
 	sampleWG.Add(1)
 	go func() {
@@ -348,7 +368,13 @@ func TestWANPeakPressure(t *testing.T) {
 				return
 			case <-ticker.C:
 				sa, sb := a.Status(), b.Status()
-				t.Logf("loaded sample %.1fs: caps listener=%d backend=%d Mbps waiters=%d/%d measured delivery=%.1f/%.1f Mbps", time.Since(relay.epoch).Seconds(), sa.AutoPaceMbps, sb.AutoPaceMbps, sa.AutoPaceWaiters, sb.AutoPaceWaiters, float64(a.autoSend.measuredKbps.Load())/1000, float64(b.autoSend.measuredKbps.Load())/1000)
+				if recoverRate && time.Since(relay.epoch) >= 60*time.Second {
+					x := b.autoSend.measuredKbps.Load()
+					if x > recoveryPeakKbps.Load() {
+						recoveryPeakKbps.Store(x)
+					}
+				}
+				t.Logf("loaded sample %.1fs: caps listener=%d backend=%d Mbps waiters=%d/%d measured delivery=%.1f/%.1f Mbps · backend path-clear=%t probe-ms=%d trial-base=%d", time.Since(relay.epoch).Seconds(), sa.AutoPaceMbps, sb.AutoPaceMbps, sa.AutoPaceWaiters, sb.AutoPaceWaiters, float64(a.autoSend.measuredKbps.Load())/1000, float64(b.autoSend.measuredKbps.Load())/1000, b.autoSend.pathClear.Load(), b.autoSend.probeMs.Load(), b.autoSend.trialBase.Load())
 			}
 		}
 	}()
@@ -401,6 +427,7 @@ func TestWANPeakPressure(t *testing.T) {
 		}
 		if e != nil {
 			shortErrors++
+			t.Logf("short request failed at %.1fs after %s: %v", started.Sub(relay.epoch).Seconds(), time.Since(started), e)
 		} else {
 			sample := float64(time.Since(started)) / float64(time.Millisecond)
 			shortRTT = append(shortRTT, sample)
@@ -430,6 +457,9 @@ func TestWANPeakPressure(t *testing.T) {
 	}
 	sa, sb := a.Status(), b.Status()
 	t.Logf("WAN fixture: %d bytes; bulk_errors=%d; short_ok=%d short_errors=%d p50_ms=%.1f p95_ms=%.1f; slots=%d/%d; carrier_reconnect=%t, total_tcp_carriers=%d", bulkBytes.Load(), bulkErrors.Load(), len(shortRTT), shortErrors, p50, p95, sa.StreamSlotsUsed, sb.StreamSlotsUsed, sa.LastConnectedAt != firstA || sb.LastConnectedAt != firstB, relay.ids.Load())
+	if recoveryMinMbps > 0 && recoveryPeakKbps.Load() < int64(recoveryMinMbps)*1000 {
+		t.Errorf("recovery delivery peaked at %.1f Mbps, expected at least %d", float64(recoveryPeakKbps.Load())/1000, recoveryMinMbps)
+	}
 	minBytes := uint64(60_000_000)
 	if drop || initialDown < 25 {
 		minBytes = 20_000_000

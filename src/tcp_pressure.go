@@ -144,7 +144,7 @@ func carrierTCP(s Session) *net.TCPConn {
 }
 
 type carrierPathReading struct {
-	rttMs                float64
+	rttMs, minRTTMs      float64
 	acked, sent, retrans uint64
 	wnd, notsent         uint32
 }
@@ -165,7 +165,7 @@ func carrierTCPSample(s Session) (carrierPathReading, bool) {
 		if e != nil || info.Rtt == 0 {
 			return
 		}
-		sample = carrierPathReading{rttMs: float64(info.Rtt) / 1000, acked: info.Bytes_acked, sent: info.Bytes_sent, retrans: info.Bytes_retrans, wnd: info.Snd_wnd, notsent: info.Notsent_bytes}
+		sample = carrierPathReading{rttMs: float64(info.Rtt) / 1000, minRTTMs: float64(info.Min_rtt) / 1000, acked: info.Bytes_acked, sent: info.Bytes_sent, retrans: info.Bytes_retrans, wnd: info.Snd_wnd, notsent: info.Notsent_bytes}
 		known = true
 	})
 	return sample, known

@@ -34,45 +34,48 @@ const (
 )
 
 type analyticsPoint struct {
-	TCPMemoryMiB       *uint64  `json:"tcp_memory_mib,omitempty"`
-	TCPPressureMiB     *uint64  `json:"tcp_pressure_mib,omitempty"`
-	TCPBudgetGuard     bool     `json:"tcp_budget_guard,omitempty"`
-	UDPMemoryMiB       *uint64  `json:"udp_memory_mib,omitempty"`
-	UDPBudgetMiB       *uint64  `json:"udp_budget_mib,omitempty"`
-	UDPBudgetGuard     bool     `json:"udp_budget_guard,omitempty"`
-	UDPHostRXErrors    *uint64  `json:"udp_host_rx_errors,omitempty"`
-	UDPHostTXErrors    *uint64  `json:"udp_host_tx_errors,omitempty"`
-	UDPHostMemErrors   *uint64  `json:"udp_host_mem_errors,omitempty"`
-	PeerWindowKiB      *float64 `json:"peer_window_kib,omitempty"`
-	TCPPathRTTMs       *float64 `json:"tcp_path_rtt_ms,omitempty"`
-	TCPRetransPct      *float64 `json:"tcp_retrans_bytes_pct,omitempty"`
-	TCPNotSentKiB      *float64 `json:"tcp_notsent_kib,omitempty"`
-	PendingOpens       int      `json:"pending_opens,omitempty"`
-	PendingOpenLimit   int      `json:"pending_open_limit,omitempty"`
-	AutoPaceMbps       int      `json:"auto_pace_mbps,omitempty"`
-	AutoPaceWaiters    int64    `json:"auto_pace_waiters,omitempty"`
-	OpenRetryRecovered uint64   `json:"open_retry_recovered,omitempty"`
-	Lanes              int      `json:"carrier_lanes,omitempty"`
-	LaneTarget         int      `json:"carrier_lane_target,omitempty"`
-	At                 int64    `json:"at_ms"`
-	State              string   `json:"state"`
-	API                bool     `json:"api"`
-	Uptime             int64    `json:"uptime_sec,omitempty"`
-	UpBytes            uint64   `json:"upload_bytes,omitempty"`
-	DownBytes          uint64   `json:"download_bytes,omitempty"`
-	UpRate             *float64 `json:"upload_mbps,omitempty"`
-	DownRate           *float64 `json:"download_mbps,omitempty"`
-	Sessions           *int64   `json:"tcp_sessions,omitempty"`
-	Slots              *int     `json:"data_slots_used,omitempty"`
-	Limit              *int     `json:"data_slot_limit,omitempty"`
-	RTT                *float64 `json:"rtt_ms,omitempty"`
-	Loss               *float64 `json:"sampled_probe_loss_pct,omitempty"`
-	CPU                *float64 `json:"engine_cpu_pct,omitempty"`
-	MemoryMiB          *uint64  `json:"available_memory_mib,omitempty"`
-	Rejects            uint64   `json:"capacity_rejects,omitempty"`
-	Drops              uint64   `json:"udp_drops,omitempty"`
-	LastIssue          string   `json:"issue_category,omitempty"`
-	IssueAt            int64    `json:"issue_at_ms,omitempty"`
+	TCPMemoryMiB         *uint64  `json:"tcp_memory_mib,omitempty"`
+	TCPPressureMiB       *uint64  `json:"tcp_pressure_mib,omitempty"`
+	TCPBudgetGuard       bool     `json:"tcp_budget_guard,omitempty"`
+	UDPMemoryMiB         *uint64  `json:"udp_memory_mib,omitempty"`
+	UDPBudgetMiB         *uint64  `json:"udp_budget_mib,omitempty"`
+	UDPBudgetGuard       bool     `json:"udp_budget_guard,omitempty"`
+	UDPHostRXErrors      *uint64  `json:"udp_host_rx_errors,omitempty"`
+	UDPHostTXErrors      *uint64  `json:"udp_host_tx_errors,omitempty"`
+	UDPHostMemErrors     *uint64  `json:"udp_host_mem_errors,omitempty"`
+	PeerWindowKiB        *float64 `json:"peer_window_kib,omitempty"`
+	TCPPathRTTMs         *float64 `json:"tcp_path_rtt_ms,omitempty"`
+	TCPRetransPct        *float64 `json:"tcp_retrans_bytes_pct,omitempty"`
+	TCPNotSentKiB        *float64 `json:"tcp_notsent_kib,omitempty"`
+	PendingOpens         int      `json:"pending_opens,omitempty"`
+	PendingOpenLimit     int      `json:"pending_open_limit,omitempty"`
+	AutoPaceMbps         int      `json:"auto_pace_mbps,omitempty"`
+	AutoPaceWaiters      int64    `json:"auto_pace_waiters,omitempty"`
+	AutoPaceTrialBase    int      `json:"auto_pace_trial_base,omitempty"`
+	AutoPacePathClear    bool     `json:"auto_pace_path_clear,omitempty"`
+	AutoPaceMeasuredMbps float64  `json:"auto_pace_measured_mbps,omitempty"`
+	OpenRetryRecovered   uint64   `json:"open_retry_recovered,omitempty"`
+	Lanes                int      `json:"carrier_lanes,omitempty"`
+	LaneTarget           int      `json:"carrier_lane_target,omitempty"`
+	At                   int64    `json:"at_ms"`
+	State                string   `json:"state"`
+	API                  bool     `json:"api"`
+	Uptime               int64    `json:"uptime_sec,omitempty"`
+	UpBytes              uint64   `json:"upload_bytes,omitempty"`
+	DownBytes            uint64   `json:"download_bytes,omitempty"`
+	UpRate               *float64 `json:"upload_mbps,omitempty"`
+	DownRate             *float64 `json:"download_mbps,omitempty"`
+	Sessions             *int64   `json:"tcp_sessions,omitempty"`
+	Slots                *int     `json:"data_slots_used,omitempty"`
+	Limit                *int     `json:"data_slot_limit,omitempty"`
+	RTT                  *float64 `json:"rtt_ms,omitempty"`
+	Loss                 *float64 `json:"sampled_probe_loss_pct,omitempty"`
+	CPU                  *float64 `json:"engine_cpu_pct,omitempty"`
+	MemoryMiB            *uint64  `json:"available_memory_mib,omitempty"`
+	Rejects              uint64   `json:"capacity_rejects,omitempty"`
+	Drops                uint64   `json:"udp_drops,omitempty"`
+	LastIssue            string   `json:"issue_category,omitempty"`
+	IssueAt              int64    `json:"issue_at_ms,omitempty"`
 }
 
 func pointer[T any](v T) *T { return &v }
@@ -128,7 +131,7 @@ func analyticsFromStats(s Stats, at time.Time) analyticsPoint {
 	p := analyticsPoint{
 		At: at.UnixMilli(), State: normAnalyticsState(nativeConnectionView(s).state),
 		API: true, Uptime: s.Uptime, UpBytes: s.Upload, DownBytes: s.Download,
-		Rejects: s.CapacityRejected, Drops: s.Drops, AutoPaceMbps: s.AutoPaceMbps, AutoPaceWaiters: s.AutoPaceWaiters,
+		Rejects: s.CapacityRejected, Drops: s.Drops, AutoPaceMbps: s.AutoPaceMbps, AutoPaceWaiters: s.AutoPaceWaiters, AutoPaceTrialBase: s.AutoPaceTrialBase, AutoPacePathClear: s.AutoPacePathClear, AutoPaceMeasuredMbps: s.AutoPaceMeasuredMbps,
 	}
 	p.TCPMemoryMiB = s.TCPMemoryMiB
 	p.TCPPressureMiB = s.TCPPressureMiB
@@ -551,6 +554,11 @@ func analyticsLiveRender(name string, pts []analyticsPoint) {
 		fmt.Printf("  TCP carriers: %d/%d online\n", p.Lanes, p.LaneTarget)
 		if p.AutoPaceMbps > 0 {
 			fmt.Printf("  Adaptive send pacing: %d Mbps · waiters %d\n", p.AutoPaceMbps, p.AutoPaceWaiters)
+			if p.AutoPaceTrialBase > 0 {
+				fmt.Printf("  Rate recovery trial: %d → %d Mbps · delivery %.1f Mbps\n", p.AutoPaceTrialBase, p.AutoPaceMbps, p.AutoPaceMeasuredMbps)
+			} else if p.AutoPacePathClear {
+				fmt.Printf("  Rate recovery: checking headroom · delivery %.1f Mbps\n", p.AutoPaceMeasuredMbps)
+			}
 		}
 	}
 	if p.TCPPathRTTMs != nil {

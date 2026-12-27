@@ -12,11 +12,14 @@ import (
 // change OS congestion control and does not change traffic encoding.
 // Explicit operator bandwidth limits take precedence.
 type latencyController struct {
-	lastDelivered            float64
-	baseline                 float64
-	capMbps                  int
-	congested, healthy, idle int
-	lowDeliverySamples       int
+	lastDelivered                                                            float64
+	baseline                                                                 float64
+	capMbps                                                                  int
+	congested, healthy, idle                                                 int
+	lowDeliverySamples                                                       int
+	probeGoodSamples, probeTicks, probeGains, probeCooldown, probeBadSamples int
+	probeBase                                                                int
+	probeDelivery, probeRTT                                                  float64
 }
 
 func (c *latencyController) step(rtt, delivered float64, failed int, lanes int) int {
@@ -115,6 +118,106 @@ func (c *latencyController) stepObserved(rtt, delivered float64, failed int, lan
 	return c.capMbps
 }
 
+// A small reversible upward experiment is permitted only with independent
+// kernel evidence of headroom and sustained demand for our own rate clock.
+// A permanently elevated mux RTT can otherwise pin a recovered path forever.
+// Do not treat this evidence as a proof of spare bandwidth: accept the higher
+// ceiling only if measured delivery increases without worsening queue/RTT.
+func (c *latencyController) stepPathObserved(rtt, delivered float64, failed, lanes int, demand, earlyQueue, pathClear bool) int {
+	if lanes == 0 {
+		*c = latencyController{}
+		return 0
+	}
+	if c.probeCooldown > 0 {
+		c.probeCooldown--
+	}
+	// Independent ACK delivery plus actual pending/queued work can show a
+	// sharp collapse before a complete health-probe timeout. Drain the
+	// old queue immediately rather than waiting for another probe cycle.
+	// Require a material shortfall relative to the CURRENT cap; near-cap
+	// goodput still cannot ratchet the rate downward.
+	if c.capMbps > 0 && demand && earlyQueue && delivered >= 2 && delivered < float64(c.capMbps)*0.55 {
+		if c.probeBase > 0 {
+			c.finishRateProbe(false)
+		}
+		if delivered < float64(c.capMbps)*0.55 {
+			c.capMbps = max(2, int(math.Floor(delivered*0.75)))
+			c.congested, c.healthy, c.lowDeliverySamples, c.probeGoodSamples = 0, 0, 0, 0
+			c.probeCooldown = max(c.probeCooldown, 6)
+		}
+		return c.capMbps
+	}
+	if c.probeBase > 0 {
+		// Roll back exactly to the pre-probe rate, not to a percentage of
+		// our experimental cap. Strong collapse can then be handled by the
+		// existing controller on subsequent samples.
+		if !demand || failed >= max(2, lanes-1) || rtt <= 0 || rtt > max(c.probeRTT+100, c.probeRTT*1.35) || delivered < float64(c.probeBase)*0.75 {
+			c.finishRateProbe(false)
+			return c.capMbps
+		}
+		if !pathClear {
+			c.probeBadSamples++
+			if c.probeBadSamples >= 2 {
+				c.finishRateProbe(false)
+				return c.capMbps
+			}
+		} else {
+			c.probeBadSamples = 0
+		}
+		c.probeTicks++
+		if pathClear && delivered >= c.probeDelivery+max(0.5, c.probeDelivery*0.05) && delivered >= float64(c.capMbps)*0.90 {
+			c.probeGains++
+		}
+		if c.probeTicks >= 5 {
+			c.finishRateProbe(c.probeGains >= 3)
+		}
+		return c.capMbps
+	}
+	before := c.capMbps
+	cap := c.stepObserved(rtt, delivered, failed, lanes, demand, earlyQueue)
+	if cap != before {
+		c.probeGoodSamples = 0
+		if before > 0 && cap < before {
+			c.probeCooldown = max(c.probeCooldown, 6)
+		}
+		return cap
+	}
+	delayed := c.baseline > 0 && rtt > max(c.baseline*1.6, c.baseline+100)
+	// The normal healthy-path recovery remains unchanged. This branch is
+	// reserved for sustained moderate mux delay despite independently healthy
+	// physical TCP and a backlog of paced writers. Never probe on missing
+	// telemetry, failed health probes, idle traffic or severe queue delay.
+	if cap > 0 && pathClear && demand && delayed && failed < max(2, lanes-1) && rtt > 0 && rtt <= max(450, c.baseline*2.5) && delivered >= float64(cap)*0.90 && c.probeCooldown == 0 {
+		c.probeGoodSamples++
+		if c.probeGoodSamples >= 5 {
+			c.probeBase, c.probeDelivery, c.probeRTT = cap, delivered, rtt
+			c.probeTicks, c.probeGains, c.probeGoodSamples, c.probeBadSamples = 0, 0, 0, 0
+			c.capMbps = cap + max(1, int(math.Ceil(float64(cap)*0.10)))
+			return c.capMbps
+		}
+	} else {
+		c.probeGoodSamples = 0
+	}
+	return cap
+}
+
+func (c *latencyController) finishRateProbe(keep bool) {
+	if !keep {
+		c.capMbps = c.probeBase
+		c.probeCooldown = 12
+	} else {
+		c.probeCooldown = 2
+	}
+	c.probeBase, c.probeTicks, c.probeGains, c.probeGoodSamples, c.probeBadSamples = 0, 0, 0, 0, 0
+	c.congested, c.healthy, c.lowDeliverySamples = 0, 0, 0
+}
+
+// Require real per-carrier measurements. Kernel min RTT is a physical path
+// reference, not the higher-level mux probe's historical low-water mark.
+func clearTCPPath(p carrierPathReading) bool {
+	return p.minRTTMs > 0 && p.rttMs > 0 && p.rttMs <= p.minRTTMs+max(40, p.minRTTMs*0.35) && p.wnd >= 64*1024
+}
+
 // A stale smoothed probe value can keep the cap low long after the path
 // recovers. Use fresh raw successes from a majority of healthy lanes;
 // a single ordered stall must not penalize the other working carriers.
@@ -165,7 +268,7 @@ func (e *Engine) latencyPacingLoop() {
 			current := e.tcpLanes
 			e.mu.Unlock()
 			var probeRTTs []float64
-			var failed, lanes, ackSamples, pendingSlow int
+			var failed, lanes, ackSamples, pendingSlow, clearPaths int
 			var acked, notsent uint64
 			nextACK := map[*link]uint64{}
 			for _, l := range current {
@@ -196,6 +299,9 @@ func (e *Engine) latencyPacingLoop() {
 				}
 				if path, ok := carrierTCPSample(l.s); ok {
 					notsent += uint64(path.notsent)
+					if clearTCPPath(path) {
+						clearPaths++
+					}
 					nextACK[l] = path.acked
 					if prev, exists := lastACK[l]; exists && path.acked >= prev && path.acked > 0 {
 						acked += path.acked - prev
@@ -213,10 +319,25 @@ func (e *Engine) latencyPacingLoop() {
 			}
 			backlogged := notsent > 16*1024 || e.autoSend.waiters.Load() > 0
 			demand := backlogged || (appRate > 2 && (controller.capMbps == 0 || delivered >= float64(controller.capMbps)*0.65))
-			earlyQueue := controller.capMbps == 0 && delivered >= 2 && (pendingSlow >= max(2, (lanes+1)/2) ||
-				(ackSamples == lanes && lanes > 0 && notsent > 32*1024 && appRate > delivered*1.25))
+			// Complete independent ACK samples and actual queue evidence may
+			// justify immediate drainage even when a cap is already active.
+			measuredQueue := ackSamples == lanes && lanes > 0 && (notsent > 32*1024 && appRate > delivered*1.25 || pendingSlow >= max(2, (lanes+1)/2))
+			earlyQueue := delivered >= 2 && measuredQueue
+			if controller.capMbps == 0 && delivered >= 2 && pendingSlow >= max(2, (lanes+1)/2) {
+				earlyQueue = true
+			}
+			if earlyQueue && appRate > 2 {
+				demand = true
+			}
 			e.autoSend.measuredKbps.Store(int64(delivered * 1000))
-			cap := controller.stepObserved(latency, delivered, failed, lanes, demand, earlyQueue)
+			// The recovery probe needs complete independent TCP samples, actual
+			// send-clock demand, a small kernel queue and healthy resources.
+			budget := e.gate.Snapshot()
+			pathClear := lanes > 0 && ackSamples == lanes && clearPaths >= max(1, lanes-1) && failed <= max(0, lanes-3) && pendingSlow <= max(0, lanes-3) && len(probeRTTs) >= max(1, lanes-1) && notsent <= 128*1024 && e.autoSend.waiters.Load() > 0 && budget.CPUKnown && budget.CPU < 80 && budget.HostCPU < 90
+			cap := controller.stepPathObserved(latency, delivered, failed, lanes, demand, earlyQueue, pathClear)
+			e.autoSend.pathClear.Store(pathClear)
+			e.autoSend.probeMs.Store(int64(latency))
+			e.autoSend.trialBase.Store(int64(controller.probeBase))
 			e.autoSend.setMbps(cap)
 		}
 	}

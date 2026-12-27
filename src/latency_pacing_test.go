@@ -128,3 +128,103 @@ func TestAbruptCollapseLeavesDrainHeadroom(t *testing.T) {
 		}
 	}
 }
+
+// Reproduction of the field report: physical transport has headroom, but
+// the authenticated mux RTT stays elevated while data hits the applied cap.
+func TestFieldPacingRecovery(t *testing.T) {
+	c := latencyController{baseline: 90, capMbps: 20, lastDelivered: 20.5}
+	for i := 0; i < 80; i++ {
+		c.stepPathObserved(315, float64(min(c.capMbps, 45))+0.5, 0, 4, true, false, true)
+	}
+	if c.capMbps < 35 {
+		t.Fatalf("sustained demand stayed trapped at %d Mbps", c.capMbps)
+	}
+}
+func TestRateProbeRollsBackWhenCapacityUnchanged(t *testing.T) {
+	c := latencyController{baseline: 90, capMbps: 20, lastDelivered: 20.5}
+	for i := 0; i < 80; i++ {
+		got := c.stepPathObserved(315, 20.5, 0, 4, true, false, true)
+		if got < 20 || got > 22 {
+			t.Fatalf("unproven increase ratcheted rate: %d", got)
+		}
+	}
+	for i := 0; i < 5 && c.probeBase > 0; i++ {
+		c.stepPathObserved(315, 20.5, 0, 4, true, false, true)
+	}
+	if c.capMbps != 20 || c.probeBase != 0 {
+		t.Fatalf("failed probe did not restore cap: %d", c.capMbps)
+	}
+}
+func TestRateProbeNeedsIndependentEvidenceAndBacksOff(t *testing.T) {
+	c := latencyController{baseline: 90, capMbps: 20, lastDelivered: 20}
+	for i := 0; i < 30; i++ {
+		if c.stepPathObserved(315, 20, 0, 4, true, false, false) != 20 {
+			t.Fatal("probe without physical evidence")
+		}
+	}
+	for i := 0; i < 5; i++ {
+		c.stepPathObserved(315, 20, 0, 4, true, false, true)
+	}
+	if c.capMbps != 22 {
+		t.Fatalf("expected bounded trial: %d", c.capMbps)
+	}
+	if got := c.stepPathObserved(620, 20, 0, 4, true, false, false); got != 20 {
+		t.Fatalf("worsening queue did not roll back: %d", got)
+	}
+	for i := 0; i < 4; i++ {
+		c.stepPathObserved(800, 8, 2, 4, true, false, false)
+	}
+	if c.capMbps >= 20 {
+		t.Fatalf("real collapse not handled: %d", c.capMbps)
+	}
+}
+func TestClearTCPPathRequiresValidKernelHeadroom(t *testing.T) {
+	p := carrierPathReading{rttMs: 89, minRTTMs: 83, wnd: 2852 * 1024}
+	if !clearTCPPath(p) {
+		t.Fatal("field measurements should permit a bounded experiment")
+	}
+	p.minRTTMs = 0
+	if clearTCPPath(p) {
+		t.Fatal("unknown minimum should not authorize probe")
+	}
+	p.minRTTMs = 83
+	p.rttMs = 220
+	if clearTCPPath(p) {
+		t.Fatal("physical queueing should prevent probe")
+	}
+	p.rttMs = 89
+	p.wnd = 6144
+	if clearTCPPath(p) {
+		t.Fatal("small advertised window should prevent probe")
+	}
+}
+func TestRateProbeIgnoresOneTransientMissingSample(t *testing.T) {
+	c := latencyController{baseline: 90, capMbps: 20, lastDelivered: 20.5}
+	for i := 0; i < 5; i++ {
+		c.stepPathObserved(315, 20.5, 0, 4, true, false, true)
+	}
+	if c.capMbps != 22 {
+		t.Fatal(c.capMbps)
+	}
+	if got := c.stepPathObserved(315, 22.5, 1, 4, true, false, false); got != 22 {
+		t.Fatalf("one missing sample aborted trial: %d", got)
+	}
+	for i := 0; i < 4; i++ {
+		c.stepPathObserved(315, 22.5, 0, 4, true, false, true)
+	}
+	if c.probeBase != 0 || c.capMbps != 22 {
+		t.Fatalf("confirmed rate did not stick: %d", c.capMbps)
+	}
+}
+
+func TestImmediateMeasuredCollapseDoesNotRatchet(t *testing.T) {
+	c := latencyController{baseline: 150, capMbps: 32, lastDelivered: 32}
+	if got := c.stepPathObserved(150, 11, 0, 4, true, true, false); got != 8 {
+		t.Fatalf("confirmed early collapse waited for a probe timeout: %d", got)
+	}
+	for i := 0; i < 8; i++ {
+		if got := c.stepPathObserved(800, 8, 0, 4, true, true, false); got != 8 {
+			t.Fatalf("early drain ratcheted near-cap delivery: %d", got)
+		}
+	}
+}

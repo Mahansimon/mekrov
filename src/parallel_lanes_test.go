@@ -227,3 +227,59 @@ func TestLateProbeNewOpensFavorHealthyLane(t *testing.T) {
 	}
 	b.openings.Add(-1)
 }
+
+type ackWaitTestStream struct {
+	Stream
+	waitErr       error
+	waited, reset bool
+}
+
+func (s *ackWaitTestStream) WaitEstablished(context.Context) error { s.waited = true; return s.waitErr }
+func (s *ackWaitTestStream) ResetContext(context.Context) error {
+	s.reset = true
+	return s.Stream.Close()
+}
+
+func TestUnacknowledgedMuxOpenRetriesBeforeOperation(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	badLocal, badRemote := net.Pipe()
+	defer badLocal.Close()
+	defer badRemote.Close()
+	goodLocal, goodRemote := net.Pipe()
+	defer goodLocal.Close()
+	defer goodRemote.Close()
+	badStream := &ackWaitTestStream{Stream: badLocal, waitErr: context.DeadlineExceeded}
+	goodStream := &ackWaitTestStream{Stream: goodLocal}
+	bad := &retryOpenSession{failedProbeSession: failedProbeSession{done: make(chan struct{})}, stream: badStream}
+	good := &retryOpenSession{failedProbeSession: failedProbeSession{done: make(chan struct{})}, stream: goodStream}
+	a := &link{s: bad, lane: laneIdentity{Multi: true, Index: 0}, online: true, rtt: 10}
+	b := &link{s: good, lane: laneIdentity{Multi: true, Index: 1}, online: true, rtt: 20}
+	e := &Engine{ctx: ctx, started: time.Now()}
+	e.tcpLanes[0], e.tcpLanes[1] = a, b
+	stream, selected, err := e.openTCPPeer(a)
+	if err != nil || stream != goodStream || selected != b || !badStream.waited || !badStream.reset || !goodStream.waited {
+		t.Fatalf("unacknowledged SYN incorrectly treated as usable: err=%v waited=%t/%t reset=%t", err, badStream.waited, goodStream.waited, badStream.reset)
+	}
+	if a.openings.Load() != 0 || b.openings.Load() != 0 {
+		t.Fatal("reservation leaked")
+	}
+	goodRemote.SetReadDeadline(time.Now().Add(20 * time.Millisecond))
+	if _, err = goodRemote.Read(make([]byte, 1)); err == nil {
+		t.Fatal("application bytes sent during retry")
+	}
+}
+
+func TestHealthyLaneWinsDespiteLowerSuspectSessionCount(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	a := &link{s: &failedProbeSession{done: make(chan struct{})}, lane: laneIdentity{Multi: true, Index: 0}, online: true, rtt: 10}
+	b := &link{s: &failedProbeSession{done: make(chan struct{})}, lane: laneIdentity{Multi: true, Index: 1}, online: true, rtt: 90}
+	e := &Engine{ctx: ctx, started: time.Now().Add(-time.Second)}
+	e.tcpLanes[0], e.tcpLanes[1] = a, b
+	a.probeStarted.Store(1)
+	b.openings.Store(1200)
+	if got := e.reserveTCPLink(a, nil); got != b {
+		t.Fatal("suspect lane preferred because it has fewer streams")
+	}
+}

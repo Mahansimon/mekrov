@@ -15,7 +15,7 @@
 </div>
 
 ```bash
-curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https://github.com/Mahansimon/mekrov/releases/download/v0.2.8/Mekrov-0.2.8.sh -o mekrov.sh && echo '0400c9bef99b0d8e8078575c4ae5dfdc8303acf01fa2b850877786f7486b55a4  mekrov.sh' | sha256sum -c - && sudo bash mekrov.sh
+curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https://github.com/Mahansimon/mekrov/releases/download/v0.2.9/Mekrov-0.2.9.sh -o mekrov.sh && echo '319e57d9acf7d8d9d6c6270aeb715b5abded862a8b6eb4d5a0218e21c62d364c  mekrov.sh' | sha256sum -c - && sudo bash mekrov.sh
 ```
 
 <div dir="rtl">
@@ -25,7 +25,7 @@ curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https
 </div>
 
 ```bash
-curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https://github.com/Mahansimon/mekrov/releases/download/v0.2.8/Mekrov-0.2.8-arm64.sh -o mekrov.sh && echo '7c1a03d7dfbfcd412bf419074122cf6a73449b90ce96ade15c7ecad751dd2b6e  mekrov.sh' | sha256sum -c - && sudo bash mekrov.sh
+curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https://github.com/Mahansimon/mekrov/releases/download/v0.2.9/Mekrov-0.2.9-arm64.sh -o mekrov.sh && echo '15f33daa4a4cf160528ceb09d7876fb6884df6d3b960aef19dcfcd06ec7bc0e7  mekrov.sh' | sha256sum -c - && sudo bash mekrov.sh
 ```
 
 <div dir="rtl">
@@ -34,8 +34,8 @@ curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https
 
 فقط فایل مناسب معماری سرور را دانلود و منتقل کنید؛ همه اجزا داخل آن هستند و نیازی به دانلود پکیج در زمان نصب نیست.
 
-- [x86_64](https://github.com/Mahansimon/mekrov/releases/download/v0.2.8/Mekrov-0.2.8.sh): `sudo bash Mekrov-0.2.8.sh`
-- [ARM64](https://github.com/Mahansimon/mekrov/releases/download/v0.2.8/Mekrov-0.2.8-arm64.sh): `sudo bash Mekrov-0.2.8-arm64.sh`
+- [x86_64](https://github.com/Mahansimon/mekrov/releases/download/v0.2.9/Mekrov-0.2.9.sh): `sudo bash Mekrov-0.2.9.sh`
+- [ARM64](https://github.com/Mahansimon/mekrov/releases/download/v0.2.9/Mekrov-0.2.9-arm64.sh): `sudo bash Mekrov-0.2.9-arm64.sh`
 
 ARM سی‌ودوبیتی پشتیبانی نمی‌شود. سیستم باید ابزارهای پایه لینوکس و systemd را داشته باشد.
 

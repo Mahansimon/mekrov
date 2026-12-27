@@ -40,54 +40,57 @@ type RouteState struct {
 	LastFailureAt string    `json:"last_failure_at,omitempty"`
 }
 type Stats struct {
-	TCPMemoryMiB       *uint64      `json:"tcp_memory_mib,omitempty"`
-	TCPPressureMiB     *uint64      `json:"tcp_pressure_mib,omitempty"`
-	TCPBudgetGuard     bool         `json:"tcp_budget_guard,omitempty"`
-	UDPMemoryMiB       *uint64      `json:"udp_memory_mib,omitempty"`
-	UDPBudgetMiB       *uint64      `json:"udp_budget_mib,omitempty"`
-	UDPBudgetGuard     bool         `json:"udp_budget_guard,omitempty"`
-	UDPHostRXErrors    *uint64      `json:"udp_host_rx_errors,omitempty"`
-	UDPHostTXErrors    *uint64      `json:"udp_host_tx_errors,omitempty"`
-	UDPHostMemErrors   *uint64      `json:"udp_host_mem_errors,omitempty"`
-	PendingOpens       int          `json:"pending_opens,omitempty"`
-	PendingOpenLimit   int          `json:"pending_open_limit,omitempty"`
-	Name               string       `json:"name"`
-	Role               string       `json:"role"`
-	Direction          string       `json:"direction"`
-	Mode               string       `json:"mode"`
-	Profile            string       `json:"profile"`
-	Active             string       `json:"active"`
-	Routes             []RouteState `json:"routes"`
-	Connections        int64        `json:"connections"`
-	StreamLimit        int          `json:"stream_limit,omitempty"`
-	StreamSlotsUsed    int          `json:"stream_slots_used,omitempty"`
-	CapacityRejected   uint64       `json:"capacity_rejected,omitempty"`
-	CapacityPolicy     string       `json:"capacity_policy,omitempty"`
-	CapacityBudget     int          `json:"capacity_budget,omitempty"`
-	CapacityReason     string       `json:"capacity_reason,omitempty"`
-	CapacityMemoryMiB  uint64       `json:"capacity_memory_mib,omitempty"`
-	CapacityFDUsed     uint64       `json:"capacity_fd_used,omitempty"`
-	CapacityFDLimit    uint64       `json:"capacity_fd_limit,omitempty"`
-	CapacityCPU        float64      `json:"capacity_cpu_pct,omitempty"`
-	CapacityCPUKnown   bool         `json:"capacity_cpu_known,omitempty"`
-	FairRateMbps       int          `json:"fair_rate_mbps,omitempty"`
-	AutoPaceMbps       int          `json:"auto_pace_mbps,omitempty"`
-	AutoPaceWaiters    int64        `json:"auto_pace_waiters,omitempty"`
-	RecoveryPreserved  uint64       `json:"recovery_preserved,omitempty"`
-	OpenRetryRecovered uint64       `json:"open_retry_recovered,omitempty"`
-	Total              uint64       `json:"total_connections"`
-	Upload             uint64       `json:"upload_bytes"`
-	Download           uint64       `json:"download_bytes"`
-	Drops              uint64       `json:"udp_drops"`
-	Switches           uint64       `json:"switches"`
-	LastError          string       `json:"last_error,omitempty"`
-	Forced             string       `json:"forced,omitempty"`
-	FailoverHistory    []string     `json:"failover_history,omitempty"`
-	Uptime             int64        `json:"uptime_seconds"`
-	PeerState          string       `json:"peer_state,omitempty"`
-	LastFailure        string       `json:"last_failure,omitempty"`
-	LastFailureAt      string       `json:"last_failure_at,omitempty"`
-	LastConnectedAt    string       `json:"last_connected_at,omitempty"`
+	TCPMemoryMiB         *uint64      `json:"tcp_memory_mib,omitempty"`
+	TCPPressureMiB       *uint64      `json:"tcp_pressure_mib,omitempty"`
+	TCPBudgetGuard       bool         `json:"tcp_budget_guard,omitempty"`
+	UDPMemoryMiB         *uint64      `json:"udp_memory_mib,omitempty"`
+	UDPBudgetMiB         *uint64      `json:"udp_budget_mib,omitempty"`
+	UDPBudgetGuard       bool         `json:"udp_budget_guard,omitempty"`
+	UDPHostRXErrors      *uint64      `json:"udp_host_rx_errors,omitempty"`
+	UDPHostTXErrors      *uint64      `json:"udp_host_tx_errors,omitempty"`
+	UDPHostMemErrors     *uint64      `json:"udp_host_mem_errors,omitempty"`
+	PendingOpens         int          `json:"pending_opens,omitempty"`
+	PendingOpenLimit     int          `json:"pending_open_limit,omitempty"`
+	Name                 string       `json:"name"`
+	Role                 string       `json:"role"`
+	Direction            string       `json:"direction"`
+	Mode                 string       `json:"mode"`
+	Profile              string       `json:"profile"`
+	Active               string       `json:"active"`
+	Routes               []RouteState `json:"routes"`
+	Connections          int64        `json:"connections"`
+	StreamLimit          int          `json:"stream_limit,omitempty"`
+	StreamSlotsUsed      int          `json:"stream_slots_used,omitempty"`
+	CapacityRejected     uint64       `json:"capacity_rejected,omitempty"`
+	CapacityPolicy       string       `json:"capacity_policy,omitempty"`
+	CapacityBudget       int          `json:"capacity_budget,omitempty"`
+	CapacityReason       string       `json:"capacity_reason,omitempty"`
+	CapacityMemoryMiB    uint64       `json:"capacity_memory_mib,omitempty"`
+	CapacityFDUsed       uint64       `json:"capacity_fd_used,omitempty"`
+	CapacityFDLimit      uint64       `json:"capacity_fd_limit,omitempty"`
+	CapacityCPU          float64      `json:"capacity_cpu_pct,omitempty"`
+	CapacityCPUKnown     bool         `json:"capacity_cpu_known,omitempty"`
+	FairRateMbps         int          `json:"fair_rate_mbps,omitempty"`
+	AutoPaceMbps         int          `json:"auto_pace_mbps,omitempty"`
+	AutoPaceWaiters      int64        `json:"auto_pace_waiters,omitempty"`
+	AutoPaceTrialBase    int          `json:"auto_pace_trial_base,omitempty"`
+	AutoPacePathClear    bool         `json:"auto_pace_path_clear,omitempty"`
+	AutoPaceMeasuredMbps float64      `json:"auto_pace_measured_mbps,omitempty"`
+	RecoveryPreserved    uint64       `json:"recovery_preserved,omitempty"`
+	OpenRetryRecovered   uint64       `json:"open_retry_recovered,omitempty"`
+	Total                uint64       `json:"total_connections"`
+	Upload               uint64       `json:"upload_bytes"`
+	Download             uint64       `json:"download_bytes"`
+	Drops                uint64       `json:"udp_drops"`
+	Switches             uint64       `json:"switches"`
+	LastError            string       `json:"last_error,omitempty"`
+	Forced               string       `json:"forced,omitempty"`
+	FailoverHistory      []string     `json:"failover_history,omitempty"`
+	Uptime               int64        `json:"uptime_seconds"`
+	PeerState            string       `json:"peer_state,omitempty"`
+	LastFailure          string       `json:"last_failure,omitempty"`
+	LastFailureAt        string       `json:"last_failure_at,omitempty"`
+	LastConnectedAt      string       `json:"last_connected_at,omitempty"`
 }
 type link struct {
 	lane         laneIdentity
@@ -231,7 +234,9 @@ func (e *Engine) listenerSide() bool {
 func (e *Engine) startTask(f func()) { e.wg.Add(1); go func() { defer e.wg.Done(); f() }() }
 func (e *Engine) Start() error {
 	var sampler *resourceSampler
-	if capacityMode(e.c) == "auto" {
+	// Fixed admission limits must remain fixed, but native adaptive pacing
+	// still needs the resource telemetry before probing a higher rate.
+	if capacityMode(e.c) == "auto" || (e.autoSend != nil && hasRoute(e.c, "mekrov-tcp")) {
 		sampler = &resourceSampler{}
 		e.gate.Update(sampler.Read())
 	}
@@ -826,6 +831,7 @@ func (e *Engine) reserveTCPLink(base, excluded *link) *link {
 	defer e.mu.Unlock()
 	var best *link
 	bestCost := math.MaxFloat64
+	bestQuality := 3
 	for _, l := range e.tcpLanes {
 		if l == nil || l == excluded {
 			continue
@@ -846,21 +852,28 @@ func (e *Engine) reserveTCPLink(base, excluded *link) *link {
 			count += float64(y.Session.NumStreams())
 		}
 		cost := count + state.Loss*5 + state.RTT/20
+		quality := 0
 		// Avoid giving a new stream to a lane whose authenticated probe
 		// is already abnormally late, without closing established streams.
 		if started := l.probeStarted.Load(); started > 0 {
 			age := time.Since(e.started) - time.Duration(started-1)
 			if age > max(350*time.Millisecond, time.Duration(state.RTT*2*float64(time.Millisecond))) {
+				quality = 1
 				cost += min(1000, 100+float64(age.Milliseconds())/4)
 			}
 		}
 		if w := l.peerWindow.Load(); w > 0 && w < 16*1024 && l.queuedTCP.Load() > 16*1024 {
+			quality = 1
 			cost += 5000
 		}
 		if state.Error != "" {
+			quality = 2
 			cost += 10000
 		}
-		if cost < bestCost {
+		// A healthy carrier wins over a suspect one regardless of its
+		// active stream count. If every lane is suspect, retain best effort.
+		if quality < bestQuality || (quality == bestQuality && cost < bestCost) {
+			bestQuality = quality
 			bestCost = cost
 			best = l
 		}
@@ -906,11 +919,33 @@ func (e *Engine) openTCPPeer(base *link) (Stream, *link, error) {
 			}
 			e.mu.Unlock()
 			if alternates > 0 {
-				deadline = minTime(overall, time.Now().Add(4*time.Second))
+				// Reserve a usable share of the total budget for a genuinely
+				// responsive alternate. The first attempt waits 2–4 seconds
+				// based on measured mux RTT, never at the expense of retry.
+				firstBudget := min(4*time.Second, max(2*time.Second, time.Duration(l.state().RTT*4*float64(time.Millisecond))))
+				deadline = minTime(overall, time.Now().Add(firstBudget))
 			}
 		}
 		ctx, cancel := context.WithDeadline(e.ctx, deadline)
 		s, err := l.s.Open(ctx)
+		if err == nil && l.lane.Multi {
+			// Yamux Open returns after the SYN is written, not after its ACK.
+			// Do not send the backend op until the peer has accepted this
+			// stream. A stalled lane can then be abandoned without replay.
+			if w, ok := s.(interface{ WaitEstablished(context.Context) error }); ok {
+				err = w.WaitEstablished(ctx)
+				if err != nil {
+					cleanup, stop := context.WithTimeout(context.Background(), 250*time.Millisecond)
+					if r, ok := s.(interface{ ResetContext(context.Context) error }); ok {
+						_ = r.ResetContext(cleanup)
+					} else {
+						_ = s.Close()
+					}
+					stop()
+					s = nil
+				}
+			}
+		}
 		cancel()
 		if l.lane.Multi {
 			l.openings.Add(-1)
@@ -1708,6 +1743,9 @@ func (e *Engine) Status() Stats {
 	if e.autoSend != nil {
 		s.AutoPaceMbps = e.autoSend.mbps()
 		s.AutoPaceWaiters = e.autoSend.waiters.Load()
+		s.AutoPaceTrialBase = int(e.autoSend.trialBase.Load())
+		s.AutoPacePathClear = e.autoSend.pathClear.Load()
+		s.AutoPaceMeasuredMbps = float64(e.autoSend.measuredKbps.Load()) / 1000
 	}
 	s.RecoveryPreserved = e.recoveryPreserved.Load()
 	s.OpenRetryRecovered = e.openRetryRecovered.Load()
