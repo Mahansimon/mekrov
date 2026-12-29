@@ -15,7 +15,7 @@
 </div>
 
 ```bash
-curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https://github.com/Mahansimon/mekrov/releases/download/v0.2.10/Mekrov-0.2.10.sh -o mekrov.sh && echo 'd99658be917d552aa5d78ad35481f3e2fe91a2f2c793da66a7237ac88f2d3c24  mekrov.sh' | sha256sum -c - && sudo bash mekrov.sh
+curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https://github.com/Mahansimon/mekrov/releases/download/v0.2.11/Mekrov-0.2.11.sh -o mekrov.sh && echo 'f676e900ceb956d3c0c8260648a5d11747ae5e8f51ae95ff239d8d15f53b2233  mekrov.sh' | sha256sum -c - && sudo bash mekrov.sh
 ```
 
 <div dir="rtl">
@@ -25,7 +25,7 @@ curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https
 </div>
 
 ```bash
-curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https://github.com/Mahansimon/mekrov/releases/download/v0.2.10/Mekrov-0.2.10-arm64.sh -o mekrov.sh && echo '326303b54b08905138970f04b33c3c385425eefcdfea72c2e272592844c3bb0a  mekrov.sh' | sha256sum -c - && sudo bash mekrov.sh
+curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https://github.com/Mahansimon/mekrov/releases/download/v0.2.11/Mekrov-0.2.11-arm64.sh -o mekrov.sh && echo '988525703aaa40fb62f8382a9483caf03d544cc01c67890d176786b95d5372f9  mekrov.sh' | sha256sum -c - && sudo bash mekrov.sh
 ```
 
 <div dir="rtl">
@@ -34,8 +34,8 @@ curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https
 
 فقط فایل مناسب معماری سرور را دانلود و منتقل کنید؛ همه اجزا داخل آن هستند و نیازی به دانلود پکیج در زمان نصب نیست.
 
-- [x86_64](https://github.com/Mahansimon/mekrov/releases/download/v0.2.10/Mekrov-0.2.10.sh): `sudo bash Mekrov-0.2.10.sh`
-- [ARM64](https://github.com/Mahansimon/mekrov/releases/download/v0.2.10/Mekrov-0.2.10-arm64.sh): `sudo bash Mekrov-0.2.10-arm64.sh`
+- [x86_64](https://github.com/Mahansimon/mekrov/releases/download/v0.2.11/Mekrov-0.2.11.sh): `sudo bash Mekrov-0.2.11.sh`
+- [ARM64](https://github.com/Mahansimon/mekrov/releases/download/v0.2.11/Mekrov-0.2.11-arm64.sh): `sudo bash Mekrov-0.2.11-arm64.sh`
 
 ARM سی‌ودوبیتی پشتیبانی نمی‌شود. سیستم باید ابزارهای پایه لینوکس و systemd را داشته باشد.
 
@@ -76,3 +76,5 @@ ARM سی‌ودوبیتی پشتیبانی نمی‌شود. سیستم باید 
 [جزئیات ساخت و تست](docs/BUILD.md) · [مجوزها](licenses/)
 
 </div>
+
+UDP بومی: جریان روی مسیر سالم خود می‌ماند و صف در فشار محدود است. برای انتقال بسته‌های بزرگ UDP روی QUIC-DATAGRAM و DTLS، هر دو سرور باید نسخه 0.2.11 یا جدیدتر را داشته باشند. بسته‌های کوچک سازگار باقی می‌مانند. خرابی واقعی مسیر ممکن است به ساخت اتصال جدید نیاز داشته باشد.

@@ -155,14 +155,20 @@ func TestPendingOpenBackpressure(t *testing.T) {
 // the gate (the test environment lacks an exposed tcp_mem sysctl). Actual
 // local forwarded sockets stay open during the simulated kernel pressure.
 func TestTCPPressureKeepsLiveForwarding(t *testing.T) {
-	a, b, p := capacityPair(t, "mekrov-tcp", 128)
+	// This test injects deterministic measurements into the admission gate.
+	// Fixed mode still starts the resource sampler for adaptive pacing, so
+	// disable the optional pacer before starting these two test engines.
+	a, b, p := capacityPairModeBeforeStart(t, "mekrov-tcp", 128, "fixed", func(a, b *Engine) {
+		a.autoSend = nil
+		b.autoSend = nil
+	})
 	cs := openCapacity(t, p, 80)
 	firstA, firstB := a.Status().LastConnectedAt, b.Status().LastConnectedAt
 	r := resourceReading{Known: true, CPUKnown: true, MemoryAvailable: 1580 * mib, MemoryTotal: 3 * 1024 * mib, FDLimit: 65536, FDUsed: 1410, ProcessCPU: 8, TCP: parseTCPMemory(sampleSockstat, sampleTCPMem, sampleNetstat)}
 	r.TCP.Used = 46000
 	r.TCP.NewPressure = true
-	// capacityPair fixed mode doesn't start an automatic sampler, making this
-	// measurement injection deterministic. Real service uses sampled AUTO.
+	// The test-only hook above prevents the live sampler from overwriting
+	// injected readings. Real services retain their resource sampler.
 	for _, e := range []*Engine{a, b} {
 		e.gate.mu.Lock()
 		e.gate.mode = "auto"

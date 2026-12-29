@@ -1433,9 +1433,17 @@ func main() {
 			log.Printf("Mekrov %s %s/%s started", version, c.Role, c.Direction)
 			ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 			defer cancel()
-			<-ctx.Done()
+			var listenerErr error
+			select {
+			case <-ctx.Done():
+			case listenerErr = <-en.listenerErr:
+				log.Printf("Unrecoverable listener failure; stopping for supervised restart: %v", listenerErr)
+			}
 			en.Close()
 			en.Wait()
+			if listenerErr != nil {
+				log.Fatal(listenerErr)
+			}
 			return
 		case "test-server":
 			if e := runRealTestServer(); e != nil {

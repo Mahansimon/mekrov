@@ -168,83 +168,238 @@ type Acceptor interface {
 	Accept(context.Context) (Session, error)
 	Close() error
 }
-type tcpAcceptor struct {
-	ln               net.Listener
-	tc               *tls.Config
-	private, padding bool
-	noiseCfg         *Config
-	ctx              context.Context
-	cancel           context.CancelFunc
-	ready            chan Session
-	once             sync.Once
+
+// listenerFailure marks a terminal raw accept failure, as opposed to a
+// per-session handshake error. A live daemon must not silently lose a listener.
+type listenerFailure struct{ err error }
+
+func (e listenerFailure) Error() string { return "listener accept failed: " + e.err.Error() }
+func (e listenerFailure) Unwrap() error { return e.err }
+
+// Retry only transient socket errors with exponential, context-aware backoff.
+// A closed/broken descriptor must be surfaced, not spun on forever.
+func transientAccept(err error) bool {
+	if errors.Is(err, net.ErrClosed) {
+		return false
+	}
+	var ne net.Error
+	if errors.As(err, &ne) && ne.Temporary() {
+		return true
+	}
+	for _, errno := range []error{unix.EINTR, unix.EAGAIN, unix.ECONNABORTED, unix.EPROTO, unix.EMFILE, unix.ENFILE, unix.ENOBUFS, unix.ENOMEM} {
+		if errors.Is(err, errno) {
+			return true
+		}
+	}
+	return false
 }
 
-func newTCPAcceptor(ln net.Listener, t *tls.Config, private, padding bool, noiseCfg *Config) *tcpAcceptor {
+func acceptBackoff(ctx context.Context, delay *time.Duration) bool {
+	if *delay == 0 {
+		*delay = 5 * time.Millisecond
+	} else {
+		*delay = min(2*(*delay), time.Second)
+	}
+	timer := time.NewTimer(*delay)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-timer.C:
+		return ctx.Err() == nil
+	}
+}
+
+// A carrier listener may be lost even while its authenticated sessions or
+// other routes are healthy. Recreate only that listener; do not restart the
+// engine. The wrapper identity stays stable throughout the service lifetime.
+type recoveringAcceptor struct {
+	mu      sync.Mutex
+	current Acceptor
+	closed  bool
+	done    chan struct{}
+	listen  func() (Acceptor, error)
+	report  func(string)
+}
+
+func newRecoveringAcceptor(initial Acceptor, listen func() (Acceptor, error), report func(string)) *recoveringAcceptor {
+	return &recoveringAcceptor{current: initial, done: make(chan struct{}), listen: listen, report: report}
+}
+func (a *recoveringAcceptor) Accept(ctx context.Context) (Session, error) {
+	delay := 300 * time.Millisecond
+	for {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		a.mu.Lock()
+		current, closed := a.current, a.closed
+		a.mu.Unlock()
+		if closed {
+			return nil, net.ErrClosed
+		}
+		if current == nil {
+			timer := time.NewTimer(delay)
+			select {
+			case <-timer.C:
+			case <-ctx.Done():
+				timer.Stop()
+				return nil, ctx.Err()
+			case <-a.done:
+				timer.Stop()
+				return nil, net.ErrClosed
+			}
+			replacement, err := a.listen()
+			if err != nil {
+				a.report("Carrier listener rebind failed; retrying: " + err.Error())
+				delay = min(delay*2, 5*time.Second)
+				continue
+			}
+			a.mu.Lock()
+			if a.closed || ctx.Err() != nil {
+				a.mu.Unlock()
+				replacement.Close()
+				if ctx.Err() != nil {
+					return nil, ctx.Err()
+				}
+				return nil, net.ErrClosed
+			}
+			a.current = replacement
+			a.mu.Unlock()
+			log.Printf("Carrier listener rebound; accepting new peers")
+			// A replacement that immediately fails must also be rate-limited.
+			delay = min(delay*2, 5*time.Second)
+			current = replacement
+		}
+		s, err := current.Accept(ctx)
+		if err == nil {
+			a.mu.Lock()
+			closed = a.closed
+			a.mu.Unlock()
+			if closed || ctx.Err() != nil {
+				s.Close()
+				if ctx.Err() != nil {
+					return nil, ctx.Err()
+				}
+				return nil, net.ErrClosed
+			}
+			return s, nil
+		}
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		var terminal listenerFailure
+		if !errors.Is(err, net.ErrClosed) && !errors.As(err, &terminal) {
+			return nil, err
+		}
+		a.mu.Lock()
+		if a.closed {
+			a.mu.Unlock()
+			return nil, net.ErrClosed
+		}
+		a.current = nil
+		a.mu.Unlock()
+		// Existing sessions are owned by the engine, not the accept queue.
+		current.Close()
+		a.report("Carrier listener unavailable; retrying bind: " + err.Error())
+	}
+}
+func (a *recoveringAcceptor) Close() error {
+	a.mu.Lock()
+	if a.closed {
+		a.mu.Unlock()
+		return nil
+	}
+	a.closed = true
+	close(a.done)
+	current := a.current
+	a.current = nil
+	a.mu.Unlock()
+	if current != nil {
+		return current.Close()
+	}
+	return nil
+}
+
+// A bounded handshake pump lets the listener continue admitting independent
+// peers while slow or invalid handshakes terminate in their own workers.
+type sessionAcceptor struct {
+	ln         net.Listener
+	ctx        context.Context
+	cancel     context.CancelFunc
+	handshake  func(context.Context, net.Conn) (Session, error)
+	ready      chan Session
+	once       sync.Once
+	terminalMu sync.Mutex
+	terminal   error
+}
+
+func newSessionAcceptor(ln net.Listener, handshake func(context.Context, net.Conn) (Session, error)) *sessionAcceptor {
 	ctx, cancel := context.WithCancel(context.Background())
-	a := &tcpAcceptor{ln: ln, tc: t, private: private, padding: padding, noiseCfg: noiseCfg, ctx: ctx, cancel: cancel, ready: make(chan Session, 16)}
+	a := &sessionAcceptor{ln: ln, ctx: ctx, cancel: cancel, handshake: handshake, ready: make(chan Session, 16)}
 	go a.pump()
 	return a
 }
-func (a *tcpAcceptor) pump() {
+
+func (a *sessionAcceptor) pump() {
 	slots := make(chan struct{}, 32)
 	var wg sync.WaitGroup
-	defer func() { a.cancel(); wg.Wait(); close(a.ready) }()
-	for {
-		raw, e := a.ln.Accept()
-		if e != nil {
+	defer func() {
+		a.cancel()
+		_ = a.ln.Close()
+		wg.Wait()
+		close(a.ready)
+		for s := range a.ready {
+			s.Close()
+		}
+	}()
+	var retry time.Duration
+	for a.ctx.Err() == nil {
+		raw, err := a.ln.Accept()
+		if err != nil {
+			if a.ctx.Err() != nil {
+				return
+			}
+			if transientAccept(err) {
+				if retry == 0 {
+					log.Printf("Transport listener temporarily unable to accept; retrying: %v", err)
+				}
+				if acceptBackoff(a.ctx, &retry) {
+					continue
+				}
+				return
+			}
+			a.terminalMu.Lock()
+			a.terminal = listenerFailure{err}
+			a.terminalMu.Unlock()
 			return
 		}
+		retry = 0
 		select {
 		case slots <- struct{}{}:
 			wg.Add(1)
 			go func(c net.Conn) {
 				defer wg.Done()
 				defer func() { <-slots }()
-				if kc, ok := c.(*kcp.UDPSession); ok {
-					tuneKCP(kc)
-				}
-				if tc, ok := c.(*net.TCPConn); ok {
-					tuneCarrierTCP(tc)
-					tc.SetKeepAlive(true)
-					if a.noiseCfg != nil {
-						_ = tc.SetKeepAlivePeriod(keepalivePeriod(*a.noiseCfg))
-					}
-				}
-				var cfg Config
-				if a.noiseCfg != nil {
-					cfg = *a.noiseCfg
-				}
-				var r net.Conn
-				if a.private && a.noiseCfg != nil && a.noiseCfg.NoisePublic != "" {
-					secured, er := noiseHandshake(c, *a.noiseCfg, true)
-					if er != nil {
-						c.Close()
-						return
-					}
-					r = secured
-				} else {
-					tlsConn := tls.Server(c, a.tc)
-					tlsConn.SetDeadline(time.Now().Add(handshakeTimeout(cfg)))
-					if er := tlsConn.HandshakeContext(a.ctx); er != nil {
-						c.Close()
-						return
-					}
-					tlsConn.SetDeadline(time.Time{})
-					r = tlsConn
-					if a.private {
-						r = &recordConn{Conn: r, padding: a.padding}
-					}
-				}
-				s, e := wrapYam(r, true, cfg)
-				if e != nil {
+				// Closing raw on cancellation also interrupts handshakes that
+				// implement their deadlines internally rather than taking context.
+				stop := context.AfterFunc(a.ctx, func() { c.Close() })
+				s, err := a.handshake(a.ctx, c)
+				if err != nil {
+					stop()
 					c.Close()
 					return
 				}
+				if !stop() || a.ctx.Err() != nil {
+					s.Close()
+					return
+				}
+				timer := time.NewTimer(3 * time.Second)
+				defer timer.Stop()
 				select {
 				case a.ready <- s:
 				case <-a.ctx.Done():
 					s.Close()
-				case <-time.After(3 * time.Second):
+				case <-timer.C:
 					s.Close()
 				}
 			}(raw)
@@ -253,31 +408,79 @@ func (a *tcpAcceptor) pump() {
 		}
 	}
 }
-func (a *tcpAcceptor) Accept(ctx context.Context) (Session, error) {
+
+func (a *sessionAcceptor) terminalError() error {
+	a.terminalMu.Lock()
+	defer a.terminalMu.Unlock()
+	if a.terminal != nil {
+		return a.terminal
+	}
+	return net.ErrClosed
+}
+func (a *sessionAcceptor) Accept(ctx context.Context) (Session, error) {
 	select {
 	case s, ok := <-a.ready:
 		if !ok {
-			return nil, net.ErrClosed
+			return nil, a.terminalError()
+		}
+		if ctx.Err() != nil {
+			s.Close()
+			return nil, ctx.Err()
+		}
+		if a.ctx.Err() != nil {
+			s.Close()
+			return nil, a.terminalError()
 		}
 		return s, nil
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	case <-a.ctx.Done():
-		return nil, net.ErrClosed
+		return nil, a.terminalError()
 	}
 }
-func (a *tcpAcceptor) Close() error {
-	var e error
-	a.once.Do(func() {
-		a.cancel()
-		e = a.ln.Close()
-		go func() {
-			for s := range a.ready {
-				s.Close()
+func (a *sessionAcceptor) Close() error {
+	var err error
+	a.once.Do(func() { a.cancel(); err = a.ln.Close() })
+	return err
+}
+
+func newTCPAcceptor(ln net.Listener, t *tls.Config, private, padding bool, noiseCfg *Config) *sessionAcceptor {
+	return newSessionAcceptor(ln, func(ctx context.Context, c net.Conn) (Session, error) {
+		if kc, ok := c.(*kcp.UDPSession); ok {
+			tuneKCP(kc)
+		}
+		if tc, ok := c.(*net.TCPConn); ok {
+			tuneCarrierTCP(tc)
+			tc.SetKeepAlive(true)
+			if noiseCfg != nil {
+				_ = tc.SetKeepAlivePeriod(keepalivePeriod(*noiseCfg))
 			}
-		}()
+		}
+		var cfg Config
+		if noiseCfg != nil {
+			cfg = *noiseCfg
+		}
+		var r net.Conn
+		if private && noiseCfg != nil && noiseCfg.NoisePublic != "" {
+			secured, er := noiseHandshake(c, *noiseCfg, true)
+			if er != nil {
+				return nil, er
+			}
+			r = secured
+		} else {
+			tlsConn := tls.Server(c, t)
+			tlsConn.SetDeadline(time.Now().Add(handshakeTimeout(cfg)))
+			if er := tlsConn.HandshakeContext(ctx); er != nil {
+				return nil, er
+			}
+			tlsConn.SetDeadline(time.Time{})
+			r = tlsConn
+			if private {
+				r = &recordConn{Conn: r, padding: padding}
+			}
+		}
+		return wrapYam(r, true, cfg)
 	})
-	return e
 }
 
 type qAcceptor struct {

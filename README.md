@@ -14,18 +14,18 @@ Linux x86_64 (amd64) or aarch64 (ARM64) · systemd. Check your server with `unam
 
 **Online · x86_64**
 ```bash
-curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https://github.com/Mahansimon/mekrov/releases/download/v0.2.10/Mekrov-0.2.10.sh -o mekrov.sh && echo 'd99658be917d552aa5d78ad35481f3e2fe91a2f2c793da66a7237ac88f2d3c24  mekrov.sh' | sha256sum -c - && sudo bash mekrov.sh
+curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https://github.com/Mahansimon/mekrov/releases/download/v0.2.11/Mekrov-0.2.11.sh -o mekrov.sh && echo 'f676e900ceb956d3c0c8260648a5d11747ae5e8f51ae95ff239d8d15f53b2233  mekrov.sh' | sha256sum -c - && sudo bash mekrov.sh
 ```
 
 **Online · ARM64**
 ```bash
-curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https://github.com/Mahansimon/mekrov/releases/download/v0.2.10/Mekrov-0.2.10-arm64.sh -o mekrov.sh && echo '326303b54b08905138970f04b33c3c385425eefcdfea72c2e272592844c3bb0a  mekrov.sh' | sha256sum -c - && sudo bash mekrov.sh
+curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https://github.com/Mahansimon/mekrov/releases/download/v0.2.11/Mekrov-0.2.11-arm64.sh -o mekrov.sh && echo '988525703aaa40fb62f8382a9483caf03d544cc01c67890d176786b95d5372f9  mekrov.sh' | sha256sum -c - && sudo bash mekrov.sh
 ```
 
 **Offline:** download one matching file, transfer it to the server and run:
 
-- x86_64: [Mekrov-0.2.10.sh](https://github.com/Mahansimon/mekrov/releases/download/v0.2.10/Mekrov-0.2.10.sh) — `sudo bash Mekrov-0.2.10.sh`
-- ARM64: [Mekrov-0.2.10-arm64.sh](https://github.com/Mahansimon/mekrov/releases/download/v0.2.10/Mekrov-0.2.10-arm64.sh) — `sudo bash Mekrov-0.2.10-arm64.sh`
+- x86_64: [Mekrov-0.2.11.sh](https://github.com/Mahansimon/mekrov/releases/download/v0.2.11/Mekrov-0.2.11.sh) — `sudo bash Mekrov-0.2.11.sh`
+- ARM64: [Mekrov-0.2.11-arm64.sh](https://github.com/Mahansimon/mekrov/releases/download/v0.2.11/Mekrov-0.2.11-arm64.sh) — `sudo bash Mekrov-0.2.11-arm64.sh`
 
 All components are bundled; installation requires no network download on a Linux host with the standard system utilities and systemd. 32-bit ARM is not supported.
 
@@ -64,3 +64,5 @@ Open `sudo mekrov` → **Update**. The updater checks the latest stable GitHub r
 AUTO capacity depends on both hosts' free resources. Established data flows are not evicted by the capacity controller. No claim is made that every server can hold 8192 flows or that every network path can remain continuously available.
 
 See [build and test notes](docs/BUILD.md) and [third-party licenses](licenses/).
+
+Native UDP: healthy flows stay on their carrier; overload is bounded rather than queued without limit. QUIC-DATAGRAM and DTLS can forward larger UDP packets with both peers at 0.2.11 or later. Smaller datagrams retain compatibility. Carrier failure can still require a new association.

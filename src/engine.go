@@ -156,12 +156,13 @@ type udpKey struct {
 	id uint64
 }
 type udpFlow struct {
-	l    *link
-	id   uint64
-	addr *net.UDPAddr
-	last atomic.Int64
-	st   Stream
-	mu   sync.Mutex
+	l      *link
+	id     uint64
+	addr   *net.UDPAddr
+	last   atomic.Int64
+	ctx    context.Context
+	cancel context.CancelFunc
+	queue  chan []byte
 }
 type remoteFlow struct {
 	c    *net.UDPConn
@@ -210,8 +211,12 @@ type Engine struct {
 	lookup                           map[udpKey]*udpFlow
 	remote                           map[udpKey]*remoteFlow
 	flowID                           atomic.Uint64
+	udpFragmentID                    atomic.Uint64
+	udpFragments                     udpReassembler
+	udpQueuedBytes                   atomic.Int64
 	wg                               sync.WaitGroup
 	closeOnce                        sync.Once
+	listenerErr                      chan error
 }
 
 func NewEngine(c Config) (*Engine, error) {
@@ -219,7 +224,7 @@ func NewEngine(c Config) (*Engine, error) {
 		return nil, e
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	engine := &Engine{c: c, ctx: ctx, cancel: cancel, started: time.Now(), links: map[string]*link{}, errors: map[string]string{}, peerEvents: map[string]peerHistory{}, gate: newAdaptiveGate(c), fairUp: newFairPacer(c.FairRateMbps), fairDown: newFairPacer(c.FairRateMbps), authSem: make(chan struct{}, 32), headerSem: make(chan struct{}, max(256, min(c.MaxStreams*2, 4096))), apiSem: make(chan struct{}, 16), benchSem: make(chan struct{}, 2), tunSem: make(chan struct{}, 16), flows: map[string]*udpFlow{}, lookup: map[udpKey]*udpFlow{}, remote: map[udpKey]*remoteFlow{}}
+	engine := &Engine{listenerErr: make(chan error, 1), c: c, ctx: ctx, cancel: cancel, started: time.Now(), links: map[string]*link{}, errors: map[string]string{}, peerEvents: map[string]peerHistory{}, gate: newAdaptiveGate(c), fairUp: newFairPacer(c.FairRateMbps), fairDown: newFairPacer(c.FairRateMbps), authSem: make(chan struct{}, 32), headerSem: make(chan struct{}, max(256, min(c.MaxStreams*2, 4096))), apiSem: make(chan struct{}, 16), benchSem: make(chan struct{}, 2), tunSem: make(chan struct{}, 16), flows: map[string]*udpFlow{}, lookup: map[udpKey]*udpFlow{}, remote: map[udpKey]*remoteFlow{}}
 	if c.Mode == "tcp" && hasRoute(c, "mekrov-tcp") {
 		engine.pendingOpen = make(chan struct{}, min(256, max(32, c.MaxStreams/2)))
 	}
@@ -249,24 +254,31 @@ func (e *Engine) Start() error {
 	}
 
 	if e.c.Role == "server" {
+		listening := 0
 		for _, ep := range e.c.Endpoints {
-			a, err := listenTransport(e.c, ep)
+			x := ep
+			a, err := listenTransport(e.c, x)
 			if err != nil {
-				e.recordError(ep.Transport, err.Error())
+				e.recordError(x.Transport, err.Error())
 				if len(e.c.Endpoints) == 1 {
 					e.Close()
-					return fmt.Errorf("%s listener: %w", ep.Transport, err)
+					return fmt.Errorf("%s listener: %w", x.Transport, err)
 				}
-				// recordError above already records a redacted diagnostic.
-				continue
+			} else {
+				listening++
 			}
-			e.acceptors = append(e.acceptors, a)
-			x := ep
-			e.startTask(func() { e.acceptLoop(x, a) })
+			// Keep all configured endpoint slots stable. A failed initial bind
+			// on one Smart route can recover without stopping healthy routes.
+			wrapped := newRecoveringAcceptor(a, func() (Acceptor, error) { return listenTransport(e.c, x) }, func(msg string) { e.recordError(x.Transport, msg) })
+			e.acceptors = append(e.acceptors, wrapped)
 		}
-		if len(e.acceptors) == 0 {
+		if listening == 0 {
 			e.Close()
 			return errors.New("all configured listeners failed")
+		}
+		for i, ep := range e.c.Endpoints {
+			x, a := ep, e.acceptors[i]
+			e.startTask(func() { e.acceptLoop(x, a) })
 		}
 	} else {
 		for _, ep := range e.c.Endpoints {
@@ -375,35 +387,53 @@ func (e *Engine) Close() {
 		}
 		e.flowMu.Lock()
 		for k, f := range e.flows {
-			delete(e.flows, k)
-			delete(e.lookup, udpKey{f.l, f.id})
-			e.gate.Release()
-			f.mu.Lock()
-			if f.st != nil {
-				f.st.Close()
-			}
-			f.mu.Unlock()
+			e.detachUDPFlowLocked(k, f)
 		}
+		var remote []*remoteFlow
 		for k, r := range e.remote {
 			delete(e.remote, k)
-			e.gate.Release()
-			r.c.Close()
+			remote = append(remote, r)
 		}
 		e.flowMu.Unlock()
+		for _, r := range remote {
+			_ = r.c.Close()
+		}
 	})
 }
 func (e *Engine) Wait() { e.wg.Wait() }
+func (e *Engine) listenerFailure(ep string, err error) {
+	if e.ctx.Err() != nil {
+		return
+	}
+	e.recordError(ep, err.Error())
+	select {
+	case e.listenerErr <- fmt.Errorf("%s listener: %s", ep, cleanPeerError(e.c, err.Error())):
+	default:
+	}
+}
 func (e *Engine) acceptLoop(ep Endpoint, a Acceptor) {
+	var retry time.Duration
 	for {
 		s, err := a.Accept(e.ctx)
 		if err != nil {
-			if e.ctx.Err() != nil || errors.Is(err, net.ErrClosed) {
+			if e.ctx.Err() != nil {
+				return
+			}
+			var failed listenerFailure
+			if errors.Is(err, net.ErrClosed) || errors.As(err, &failed) {
+				// Production carrier listeners are recoveringAcceptors and
+				// retry raw failures internally. This means the wrapper was
+				// explicitly closed; never stop unrelated active routes.
+				e.recordError(ep.Transport, err.Error())
 				return
 			}
 			e.recordError(ep.Transport, err.Error())
-			time.Sleep(100 * time.Millisecond)
+			if !acceptBackoff(e.ctx, &retry) {
+				return
+			}
 			continue
 		}
+		retry = 0
 		// Bound unauthenticated sessions; authentication must finish before registration.
 		select {
 		case e.authSem <- struct{}{}:
@@ -447,6 +477,7 @@ func (e *Engine) dialLane(ep Endpoint, id laneIdentity, primary bool) {
 	startedExtras := false
 	requested := id
 	legacyFallback := false
+	authFailures := 0
 	for e.ctx.Err() == nil {
 		ctx, cancel := context.WithTimeout(e.ctx, connectTimeout(e.c))
 		session, err := dialTransport(ctx, e.c, ep)
@@ -455,6 +486,7 @@ func (e *Engine) dialLane(ep Endpoint, id laneIdentity, primary bool) {
 			_, err = authenticateLane(e.ctx, session, e.c.Token, false, id.Multi, id)
 			if err == nil {
 				retry = 300 * time.Millisecond
+				authFailures = 0
 				if primary && id.Multi && !startedExtras {
 					startedExtras = true
 					for i := byte(1); i < tcpLaneCount; i++ {
@@ -470,11 +502,17 @@ func (e *Engine) dialLane(ep Endpoint, id laneIdentity, primary bool) {
 				}
 			} else {
 				session.Close()
-				// Old peers reject protocol v2. Negotiate the legacy carrier
-				// only before any extra lane has been successfully scheduled.
+				// Legacy peers can reject v2 without a distinguishable version
+				// error. Retry v2 before fallback so one transient application
+				// auth failure cannot disable lanes for the session's lifetime.
+				// Once any extra lane was scheduled, never downgrade the group.
 				if primary && !startedExtras && id.Multi {
-					id = laneIdentity{}
-					legacyFallback = true
+					authFailures++
+					if authFailures >= 3 {
+						id = laneIdentity{}
+						legacyFallback = true
+						authFailures = 0
+					}
 				}
 			}
 		}
@@ -1041,11 +1079,24 @@ func (e *Engine) acquireDataUnderPressure(ctx context.Context) bool {
 	}
 }
 func (e *Engine) tcpLoop() {
-	for {
+	var retry time.Duration
+	for e.ctx.Err() == nil {
 		c, err := e.tcp.Accept()
 		if err != nil {
+			if e.ctx.Err() != nil {
+				return
+			}
+			if transientAccept(err) {
+				e.recordError("forwarding", err.Error())
+				if acceptBackoff(e.ctx, &retry) {
+					continue
+				}
+				return
+			}
+			e.listenerFailure("forwarding", err)
 			return
 		}
+		retry = 0
 		// Limit the unfinished stream setup workload. Once this local
 		// queue is full, the kernel accept backlog provides backpressure
 		// instead of accumulating thousands of sockets/goroutines.
@@ -1391,11 +1442,7 @@ func (e *Engine) handleStream(s Stream, op byte, l *link) {
 			writeAll(s, []byte{0})
 			return
 		}
-		remote, err := net.ResolveUDPAddr("udp", addrFor(e.c.TargetHost, e.c.TargetPort))
-		if err != nil {
-			return
-		}
-		u, err := net.DialUDP("udp", nil, remote)
+		u, err := dialUDPBackend(e.ctx, addrFor(e.c.TargetHost, e.c.TargetPort))
 		if err != nil {
 			return
 		}
@@ -1407,8 +1454,49 @@ func (e *Engine) handleStream(s Stream, op byte, l *link) {
 		e.bridgeUDPStream(s, u, l)
 	}
 }
+
+const (
+	udpIdleTimeout      = 30 * time.Second
+	udpWriteTimeout     = 5 * time.Second
+	udpFlowQueuePackets = 8
+	udpQueueByteLimit   = 8 * 1024 * 1024 // total queued/in-flight payload across flows
+)
+
+func dialUDPBackend(ctx context.Context, address string) (*net.UDPConn, error) {
+	d := net.Dialer{Timeout: 2 * time.Second}
+	c, err := d.DialContext(ctx, "udp", address)
+	if err != nil {
+		return nil, err
+	}
+	return c.(*net.UDPConn), nil
+}
+
+func udpSetWriteDeadline(s Stream, deadline time.Time) {
+	if w, ok := s.(interface{ SetWriteDeadline(time.Time) error }); ok {
+		_ = w.SetWriteDeadline(deadline)
+	} else {
+		_ = s.SetDeadline(deadline)
+	}
+}
+
+// Cancel a single UDP stream, never the carrier shared with other flows.
+func stopUDPStream(s Stream) {
+	_ = s.SetDeadline(time.Now())
+	if r, ok := s.(interface{ ResetContext(context.Context) error }); ok {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		_ = r.ResetContext(ctx)
+	} else if r, ok := s.(interface{ Reset() error }); ok {
+		_ = r.Reset()
+	} else {
+		_ = s.Close()
+	}
+}
+
 func (e *Engine) bridgeUDPStream(s Stream, u *net.UDPConn, l *link) {
 	done := make(chan struct{}, 2)
+	var activity atomic.Int64
+	activity.Store(time.Now().UnixNano())
 	go func() {
 		defer func() { done <- struct{}{} }()
 		for {
@@ -1416,10 +1504,11 @@ func (e *Engine) bridgeUDPStream(s Stream, u *net.UDPConn, l *link) {
 			if err != nil {
 				return
 			}
+			activity.Store(time.Now().UnixNano())
 			if l != nil {
 				l.lastInbound.Store(time.Since(e.started).Nanoseconds() + 1)
 			}
-			u.SetWriteDeadline(time.Now().Add(5 * time.Second))
+			u.SetWriteDeadline(time.Now().Add(udpWriteTimeout))
 			if _, err = u.Write(b); err != nil {
 				return
 			}
@@ -1430,124 +1519,229 @@ func (e *Engine) bridgeUDPStream(s Stream, u *net.UDPConn, l *link) {
 		defer func() { done <- struct{}{} }()
 		b := make([]byte, 65507)
 		for {
-			u.SetReadDeadline(time.Now().Add(30 * time.Second))
+			// A response timeout is not an idle timeout while uploads are active.
+			u.SetReadDeadline(time.Unix(0, activity.Load()).Add(udpIdleTimeout))
 			n, err := u.Read(b)
 			if err != nil {
+				if ne, ok := err.(net.Error); ok && ne.Timeout() && time.Since(time.Unix(0, activity.Load())) < udpIdleTimeout {
+					continue
+				}
 				return
 			}
+			activity.Store(time.Now().UnixNano())
+			udpSetWriteDeadline(s, time.Now().Add(udpWriteTimeout))
 			if err = writePacket(s, b[:n]); err != nil {
 				return
 			}
 			e.down.Add(uint64(n))
 		}
 	}()
+	remaining := 2
 	select {
 	case <-done:
+		remaining--
 	case <-e.ctx.Done():
 	}
-	s.Close()
-	u.Close()
-	select {
-	case <-done:
-	case <-time.After(time.Second):
+	_ = u.Close()
+	stopUDPStream(s)
+	for ; remaining > 0; remaining-- {
+		<-done
 	}
 }
+
+func udpRouteAvailable(l *link) bool {
+	if l == nil {
+		return false
+	}
+	select {
+	case <-l.s.Done():
+		return false
+	default:
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.online
+}
+
+// flowMu must be held. The worker retains its admission slot until it has
+// finished cancellation and released every queued packet. No network I/O
+// happens under this lock, and the channel is never closed by the producer.
+func (e *Engine) detachUDPFlowLocked(key string, f *udpFlow) {
+	if e.flows[key] != f {
+		return
+	}
+	delete(e.flows, key)
+	delete(e.lookup, udpKey{f.l, f.id})
+	f.cancel()
+}
+
 func (e *Engine) udpLoop() {
 	buf := make([]byte, 65507)
-	for {
+	var retry time.Duration
+	for e.ctx.Err() == nil {
 		n, a, err := e.udp.ReadFromUDP(buf)
 		if err != nil {
+			if e.ctx.Err() != nil {
+				return
+			}
+			if transientAccept(err) {
+				e.recordError("udp-forwarding", err.Error())
+				if acceptBackoff(e.ctx, &retry) {
+					continue
+				}
+				return
+			}
+			// Like the public TCP listener, a closed forwarding socket
+			// must not leave the supervised daemon silently active.
+			e.listenerFailure("udp-forwarding", err)
 			return
 		}
-		l := e.choose()
-		if l == nil {
-			e.drops.Add(1)
-			continue
-		}
+		retry = 0
 		key := a.String()
 		e.flowMu.Lock()
 		f := e.flows[key]
-		if f != nil && f.l != l {
-			delete(e.lookup, udpKey{f.l, f.id})
-			delete(e.flows, key)
-			e.gate.Release()
-			f.mu.Lock()
-			if f.st != nil {
-				f.st.Close()
-			}
-			f.mu.Unlock()
+		// Pin a flow to its original carrier until that carrier/stream is
+		// actually unavailable. Quality changes affect new flows only.
+		if f != nil && (f.ctx.Err() != nil || !udpRouteAvailable(f.l)) {
+			e.detachUDPFlowLocked(key, f)
 			f = nil
 		}
-		if f == nil && e.gate.Acquire() {
-			f = &udpFlow{l: l, id: e.flowID.Add(1), addr: a}
-			e.flows[key] = f
-			e.lookup[udpKey{l, f.id}] = f
-			e.total.Add(1)
-		}
-		e.flowMu.Unlock()
 		if f == nil {
+			e.flowMu.Unlock()
+			l := e.choose()
+			if l == nil {
+				e.drops.Add(1)
+				continue
+			}
+			e.flowMu.Lock()
+			if e.ctx.Err() == nil && e.gate.Acquire() {
+				ctx, cancel := context.WithCancel(e.ctx)
+				f = &udpFlow{l: l, id: e.flowID.Add(1), addr: a, ctx: ctx, cancel: cancel, queue: make(chan []byte, udpFlowQueuePackets)}
+				f.last.Store(time.Now().UnixNano())
+				e.flows[key] = f
+				e.lookup[udpKey{l, f.id}] = f
+				e.total.Add(1)
+				e.startTask(func() { e.udpFlowWorker(key, f) })
+			}
+		}
+		if f == nil {
+			e.flowMu.Unlock()
 			e.rejectCapacity("UDP flow capacity reached")
 			e.drops.Add(1)
 			continue
 		}
 		f.last.Store(time.Now().UnixNano())
-		if l.s.Datagrams() {
-			if n > maxDatagram {
-				e.drops.Add(1)
-				continue
-			}
-			if err = l.s.SendDatagram(hdr(dgData, f.id, buf[:n])); err != nil {
-				e.drops.Add(1)
-			} else {
-				e.up.Add(uint64(n))
-			}
+		// This is the single ingress producer. Charge both queued and
+		// in-flight payloads so a burst across many flows cannot grow memory
+		// without bound. Drops never block unrelated sources.
+		if len(f.queue) == cap(f.queue) || e.udpQueuedBytes.Load()+int64(n) > udpQueueByteLimit {
+			e.drops.Add(1)
 		} else {
-			// Stream fallback preserves UDP datagram boundaries; not a gaming-grade
-			// unreliable carrier. Do not retry stale packets after a stream failure.
-			f.mu.Lock()
-			if f.st == nil {
-				ctx, cancel := context.WithTimeout(e.ctx, 2*time.Second)
-				st, er := l.s.Open(ctx)
-				cancel()
-				if er == nil {
-					st.SetDeadline(time.Now().Add(5 * time.Second))
-					er = writeAll(st, []byte{opUDP})
-					var ack [1]byte
-					if er == nil {
-						_, er = io.ReadFull(st, ack[:])
-						if ack[0] != 1 {
-							er = errors.New("UDP target rejected")
-						}
-					}
-					if er == nil {
-						st.SetDeadline(time.Time{})
-						f.st = st
-						e.startTask(func() { e.udpStreamReplies(f, st) })
-					} else {
-						st.Close()
-					}
-				}
-			}
-			if f.st != nil {
-				if err = writePacket(f.st, buf[:n]); err != nil {
-					f.st.Close()
-					f.st = nil
+			p := append([]byte(nil), buf[:n]...)
+			e.udpQueuedBytes.Add(int64(n))
+			f.queue <- p
+		}
+		e.flowMu.Unlock()
+	}
+}
+
+// The worker owns its stream for its entire life. A failure ends this flow;
+// later packets establish a new flow, never reuse a stale stream pointer or
+// retransmit stale buffered datagrams after a failed transfer.
+func (e *Engine) udpFlowWorker(key string, f *udpFlow) {
+	defer func() {
+		e.flowMu.Lock()
+		e.detachUDPFlowLocked(key, f)
+		for len(f.queue) > 0 {
+			p := <-f.queue
+			e.udpQueuedBytes.Add(-int64(len(p)))
+			e.drops.Add(1)
+		}
+		e.flowMu.Unlock()
+		e.gate.Release()
+	}()
+	var st Stream
+	var replyDone chan struct{}
+	var cancelDeadline func() bool
+	defer func() {
+		f.cancel()
+		if cancelDeadline != nil {
+			cancelDeadline()
+		}
+		if st != nil {
+			stopUDPStream(st)
+		}
+		if replyDone != nil {
+			<-replyDone
+		}
+	}()
+	for {
+		select {
+		case <-f.ctx.Done():
+			return
+		case <-f.l.s.Done():
+			return
+		case p := <-f.queue:
+			ok := func() bool {
+				defer e.udpQueuedBytes.Add(-int64(len(p)))
+				if f.ctx.Err() != nil {
 					e.drops.Add(1)
-				} else {
-					e.up.Add(uint64(n))
+					return false
 				}
-			} else {
-				e.drops.Add(1)
+				if f.l.s.Datagrams() {
+					// Small datagrams retain the existing wire format; larger
+					// packets use bounded fragments on updated peers.
+					if e.sendUDPDatagram(f.ctx, f.l.s, dgData, f.id, p) != nil {
+						e.drops.Add(1)
+					} else {
+						e.up.Add(uint64(len(p)))
+					}
+					return true
+				}
+				if st == nil {
+					ctx, cancel := context.WithTimeout(f.ctx, 2*time.Second)
+					var err error
+					st, err = f.l.s.Open(ctx)
+					cancel()
+					if err != nil {
+						e.drops.Add(1)
+						return false
+					}
+					_ = st.SetDeadline(time.Now().Add(udpWriteTimeout))
+					stream := st
+					cancelDeadline = context.AfterFunc(f.ctx, func() { _ = stream.SetDeadline(time.Now()) })
+					var ack [1]byte
+					if writeAll(st, []byte{opUDP}) != nil {
+						e.drops.Add(1)
+						return false
+					}
+					if _, err = io.ReadFull(st, ack[:]); err != nil || ack[0] != 1 {
+						e.drops.Add(1)
+						return false
+					}
+					_ = st.SetDeadline(time.Time{})
+					replyDone = make(chan struct{})
+					go func() { defer close(replyDone); defer f.cancel(); e.udpStreamReplies(f, stream) }()
+				}
+				udpSetWriteDeadline(st, time.Now().Add(udpWriteTimeout))
+				if writePacket(st, p) != nil {
+					e.drops.Add(1)
+					return false
+				}
+				e.up.Add(uint64(len(p)))
+				return true
+			}()
+			if !ok {
+				return
 			}
-			f.mu.Unlock()
 		}
 	}
 }
+
 func (e *Engine) udpStreamReplies(f *udpFlow, s Stream) {
-	defer s.Close()
 	for {
 		b, err := readPacket(s)
-		if err != nil {
+		if err != nil || f.ctx.Err() != nil {
 			return
 		}
 		if f.l != nil {
@@ -1561,6 +1755,7 @@ func (e *Engine) udpStreamReplies(f *udpFlow, s Stream) {
 	}
 }
 func (e *Engine) datagramLoop(ctx context.Context, l *link) {
+	defer func() { e.drops.Add(e.udpFragments.discardLink(l)) }()
 	for {
 		b, err := l.s.RecvDatagram(ctx)
 		if err != nil {
@@ -1570,6 +1765,34 @@ func (e *Engine) datagramLoop(ctx context.Context, l *link) {
 		if !ok {
 			e.drops.Add(1)
 			continue
+		}
+		if original := originalDatagramKind(typ); original != 0 {
+			// Only the authenticated, expected UDP direction can allocate a
+			// bounded reassembly entry. Unknown or cancelled reply flows are ignored.
+			if e.c.Mode != "udp" || (original == dgData) == e.listenerSide() {
+				e.drops.Add(1)
+				continue
+			}
+			if original == dgReply {
+				e.flowMu.Lock()
+				f := e.lookup[udpKey{l, id}]
+				exists := f != nil && f.ctx.Err() == nil
+				e.flowMu.Unlock()
+				if !exists {
+					continue
+				}
+			}
+			complete, accepted, expired := e.udpFragments.push(time.Now(), l, typ, id, p)
+			e.drops.Add(expired)
+			if !accepted {
+				e.drops.Add(1)
+				continue
+			}
+			l.lastInbound.Store(time.Since(e.started).Nanoseconds() + 1)
+			if complete == nil {
+				continue
+			}
+			typ, p = original, complete
 		}
 		if typ == dgData || typ == dgReply {
 			l.lastInbound.Store(time.Since(e.started).Nanoseconds() + 1)
@@ -1592,11 +1815,15 @@ func (e *Engine) datagramLoop(ctx context.Context, l *link) {
 			}
 			e.flowMu.Lock()
 			f := e.lookup[udpKey{l, id}]
+			if f != nil && f.ctx.Err() == nil {
+				f.last.Store(time.Now().UnixNano())
+			} else {
+				f = nil
+			}
 			e.flowMu.Unlock()
-			if f != nil {
+			if f != nil && f.ctx.Err() == nil {
 				if _, err = e.udp.WriteToUDP(p, f.addr); err == nil {
 					e.down.Add(uint64(len(p)))
-					f.last.Store(time.Now().UnixNano())
 				}
 			}
 		case dgData:
@@ -1610,55 +1837,98 @@ func (e *Engine) remoteDatagram(l *link, id uint64, p []byte) {
 	key := udpKey{l, id}
 	e.flowMu.Lock()
 	f := e.remote[key]
-	if f == nil && e.gate.Acquire() {
-		a, err := net.ResolveUDPAddr("udp", addrFor(e.c.TargetHost, e.c.TargetPort))
-		if err == nil {
-			c, err := net.DialUDP("udp", nil, a)
-			if err == nil {
-				f = &remoteFlow{c: c}
-				f.last.Store(time.Now().UnixNano())
-				e.remote[key] = f
-				e.startTask(func() { e.remoteReplies(key, f) })
+	if f == nil {
+		e.flowMu.Unlock()
+		// DNS/dial must not hold the map lock. This reserves exactly one
+		// slot, released if shutdown or another caller wins insertion.
+		if !e.gate.Acquire() {
+			e.drops.Add(1)
+			return
+		}
+		c, err := dialUDPBackend(e.ctx, addrFor(e.c.TargetHost, e.c.TargetPort))
+		if err != nil {
+			e.gate.Release()
+			e.drops.Add(1)
+			return
+		}
+		e.flowMu.Lock()
+		if e.ctx.Err() != nil {
+			e.flowMu.Unlock()
+			c.Close()
+			e.gate.Release()
+			return
+		}
+		f = e.remote[key]
+		if f == nil {
+			f = &remoteFlow{c: c}
+			f.last.Store(time.Now().UnixNano())
+			e.remote[key] = f
+			e.startTask(func() { e.remoteReplies(key, f) })
+		} else {
+			// Only the receiving loop normally creates a key, but tolerate
+			// concurrent reassembly callers without leaking sockets/slots.
+			f.last.Store(time.Now().UnixNano())
+			e.flowMu.Unlock()
+			c.Close()
+			e.gate.Release()
+			e.flowMu.Lock()
+			// Expiry/close may have detached the winner during close.
+			if e.remote[key] != f {
+				e.flowMu.Unlock()
+				e.drops.Add(1)
+				return
 			}
 		}
-		if f == nil {
-			e.gate.Release()
-		}
-	}
-	e.flowMu.Unlock()
-	if f == nil {
-		e.drops.Add(1)
-		return
 	}
 	f.last.Store(time.Now().UnixNano())
+	e.flowMu.Unlock()
 	f.c.SetWriteDeadline(time.Now().Add(time.Second))
 	if _, err := f.c.Write(p); err == nil {
 		e.up.Add(uint64(len(p)))
+	} else {
+		e.drops.Add(1)
 	}
 }
 func (e *Engine) remoteReplies(key udpKey, f *remoteFlow) {
-	defer f.c.Close()
 	defer func() {
 		e.flowMu.Lock()
 		if e.remote[key] == f {
 			delete(e.remote, key)
-			e.gate.Release()
 		}
 		e.flowMu.Unlock()
+		_ = f.c.Close()
+		e.gate.Release()
 	}()
 	p := make([]byte, 65507)
 	for {
-		f.c.SetReadDeadline(time.Now().Add(30 * time.Second))
+		f.c.SetReadDeadline(time.Unix(0, f.last.Load()).Add(udpIdleTimeout))
 		n, err := f.c.Read(p)
 		if err != nil {
+			if ne, ok := err.(net.Error); ok && ne.Timeout() {
+				e.flowMu.Lock()
+				current := e.remote[key] == f
+				if current && time.Since(time.Unix(0, f.last.Load())) < udpIdleTimeout {
+					e.flowMu.Unlock()
+					continue
+				}
+				if current {
+					delete(e.remote, key)
+				}
+				e.flowMu.Unlock()
+			}
 			return
 		}
-		if n > maxDatagram {
+		f.last.Store(time.Now().UnixNano())
+		if e.sendUDPDatagram(e.ctx, key.l.s, dgReply, key.id, p[:n]) != nil {
 			e.drops.Add(1)
-			continue
-		}
-		if key.l.s.SendDatagram(hdr(dgReply, key.id, p[:n])) != nil {
-			return
+			select {
+			case <-key.l.s.Done():
+				return
+			case <-e.ctx.Done():
+				return
+			default:
+				continue
+			}
 		}
 		e.down.Add(uint64(n))
 		f.last.Store(time.Now().UnixNano())
@@ -1672,28 +1942,25 @@ func (e *Engine) expireFlows() {
 		case <-e.ctx.Done():
 			return
 		case <-tick.C:
-			cutoff := time.Now().Add(-30 * time.Second).UnixNano()
+			e.drops.Add(e.udpFragments.expire(time.Now()))
+			cutoff := time.Now().Add(-udpIdleTimeout).UnixNano()
+			var remote []*remoteFlow
 			e.flowMu.Lock()
 			for k, f := range e.flows {
-				if f.last.Load() < cutoff {
-					delete(e.flows, k)
-					e.gate.Release()
-					delete(e.lookup, udpKey{f.l, f.id})
-					f.mu.Lock()
-					if f.st != nil {
-						f.st.Close()
-					}
-					f.mu.Unlock()
+				if f.last.Load() < cutoff || f.ctx.Err() != nil || !udpRouteAvailable(f.l) {
+					e.detachUDPFlowLocked(k, f)
 				}
 			}
 			for k, f := range e.remote {
-				if f.last.Load() < cutoff {
+				if f.last.Load() < cutoff || !udpRouteAvailable(k.l) {
 					delete(e.remote, k)
-					e.gate.Release()
-					f.c.Close()
+					remote = append(remote, f)
 				}
 			}
 			e.flowMu.Unlock()
+			for _, f := range remote {
+				_ = f.c.Close()
+			}
 		}
 	}
 }

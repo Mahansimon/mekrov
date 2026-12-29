@@ -342,3 +342,37 @@ go test -race -v -run 'TestNativeFullFrameChurnAB|TestNativeCarrierShutdownRecla
 (cd third_party/yamux && go test -race -short ./...)
 GOMAXPROCS=2 GOMEMLIMIT=1700MiB MEKROV_WAN_TEST=1 MEKROV_WAN_SLOTS=2600 MEKROV_WAN_SECONDS=60 MEKROV_WAN_RATE_DROP=1 MEKROV_WAN_RATE_RECOVER=1 MEKROV_WAN_NO_STALL=1 MEKROV_WAN_ASSERT=1 go test -run TestWANPeakPressure -v -timeout 180s
 ```
+
+## 0.2.11 listener and UDP reliability regression
+
+- Public TCP and UDP forwarding listeners retry transient socket failures
+  with bounded backoff and surface terminal failures for supervised restart.
+  Carrier listeners can independently rebind while unrelated active routes
+  remain connected. A transient application authentication failure no longer
+  immediately disables native multi-carrier negotiation; legacy support
+  is retained after bounded retries. DTLS handshakes have 32 admission workers
+  rather than serially blocking the raw listener.
+- UDP ingress uses per-flow bounded queues (8 packets each, 8 MiB aggregate
+  queued/in-flight payload). Slow stream writes no longer block other ingress
+  flows, and upload-only traffic refreshes UDP association activity. Active
+  flows remain pinned to a healthy carrier; a genuinely failed carrier may
+  require rebinding with a different backend UDP source port. Overload can
+  still drop UDP packets rather than retaining unbounded data.
+- QUIC-DATAGRAM and DTLS support logical UDP payloads up to 65,507 bytes with
+  bounded authenticated fragment assembly (up to 256 partial packets, 4 MiB
+  aggregate, five-second lifetime). Payloads up to 1,100 bytes retain the
+  original wire encoding. Large datagrams need both peers at 0.2.11 or later;
+  unreliable transport cannot guarantee delivery of every fragment.
+- The synthetic injected-pressure test disables the optional pacing sampler
+  before startup so live host measurements cannot overwrite test inputs.
+  Production sampling and default settings are unchanged.
+
+Targeted local regressions cover transient/permanent listener failure, endpoint
+rebind while established native and alternate-route flows remain active,
+multi-carrier negotiation after a single transient auth failure, bounded DTLS
+handshakes, upload-only UDP for 33 seconds, slow-flow isolation, cancellation,
+sticky routing/rebind, and fragmentation limits/reassembly and byte-exact
+roundtrips. The local collapse/recovery fixture for 2,600 native TCP sessions
+with 90 heavy flows, two Go worker lanes and GOMEMLIMIT=1700MiB verified
+126,222,336 bulk bytes, 55 short requests, zero transfer errors and zero
+carrier-group reconnect. These controlled tests are not WAN certification.

@@ -75,27 +75,20 @@ func dtlsConfig(c Config) *dtls.Config {
 	return &dtls.Config{PSK: func([]byte) ([]byte, error) { return k, nil }, PSKIdentityHint: []byte("mekrov"), CipherSuites: []dtls.CipherSuiteID{dtls.TLS_PSK_WITH_AES_128_GCM_SHA256}, ExtendedMasterSecret: dtls.RequireExtendedMasterSecret}
 }
 
-type dAcceptor struct{ ln net.Listener }
-
-func (d *dAcceptor) Accept(ctx context.Context) (Session, error) {
-	c, e := d.ln.Accept()
-	if e != nil {
-		return nil, e
-	}
-	dc, ok := c.(*dtls.Conn)
-	if !ok {
-		c.Close()
-		return nil, errors.New("invalid DTLS connection")
-	}
-	child, cancel := context.WithTimeout(ctx, 8*time.Second)
-	defer cancel()
-	if e = dc.HandshakeContext(child); e != nil {
-		dc.Close()
-		return nil, e
-	}
-	return newDTLSSession(dc), nil
+func newDTLSAcceptor(ln net.Listener) *sessionAcceptor {
+	return newSessionAcceptor(ln, func(ctx context.Context, c net.Conn) (Session, error) {
+		dc, ok := c.(*dtls.Conn)
+		if !ok {
+			return nil, errors.New("invalid DTLS connection")
+		}
+		child, cancel := context.WithTimeout(ctx, 8*time.Second)
+		defer cancel()
+		if err := dc.HandshakeContext(child); err != nil {
+			return nil, err
+		}
+		return newDTLSSession(dc), nil
+	})
 }
-func (d *dAcceptor) Close() error { return d.ln.Close() }
 func listenDTLS(c Config, ep Endpoint) (Acceptor, error) {
 	a, e := net.ResolveUDPAddr("udp", endpointBind(c, ep))
 	if e != nil {
@@ -105,7 +98,7 @@ func listenDTLS(c Config, ep Endpoint) (Acceptor, error) {
 	if e != nil {
 		return nil, e
 	}
-	return &dAcceptor{ln}, nil
+	return newDTLSAcceptor(ln), nil
 }
 func dialDTLS(ctx context.Context, c Config, ep Endpoint) (Session, error) {
 	a, e := net.ResolveUDPAddr("udp", ep.Address)

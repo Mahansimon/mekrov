@@ -20,6 +20,10 @@ func capacityPair(t *testing.T, carrier string, limit int) (*Engine, *Engine, in
 }
 func capacityPairMode(t *testing.T, carrier string, limit int, mode string) (*Engine, *Engine, int) {
 	t.Helper()
+	return capacityPairModeBeforeStart(t, carrier, limit, mode, nil)
+}
+func capacityPairModeBeforeStart(t *testing.T, carrier string, limit int, mode string, prepare func(*Engine, *Engine)) (*Engine, *Engine, int) {
+	t.Helper()
 	control, published, target := freePort(t, isUDPTransport(carrier)), freePort(t, false), echoTCP(t)
 	s, e := newServer("capacity", "127.0.0.1", "reverse", "tcp", "balanced", carrier, control, published, target)
 	if e != nil {
@@ -52,6 +56,9 @@ func capacityPairMode(t *testing.T, carrier string, limit int, mode string) (*En
 		t.Fatal(e)
 	}
 	t.Cleanup(func() { a.Close(); b.Close(); a.Wait(); b.Wait() })
+	if prepare != nil {
+		prepare(a, b)
+	}
 	if e = a.Start(); e != nil {
 		t.Fatal(e)
 	}
