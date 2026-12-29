@@ -418,6 +418,7 @@ func (e *Engine) resumeDispatch(s Stream, l *link, op byte, releaseHeader func()
 		}
 		defer token.Release()
 		if !e.acquireDataUnderPressure(e.ctx) {
+			e.rejectCapacity("peer data capacity reached")
 			_ = writeAll(s, []byte{2})
 			return
 		}
@@ -433,6 +434,9 @@ func (e *Engine) resumeDispatch(s Stream, l *link, op byte, releaseHeader func()
 			start := nativeStageStart(l)
 			c, x := dialManagedBackend(ctx, addrFor(e.c.TargetHost, e.c.TargetPort), true)
 			e.nativeDial.finish(start, x == nil)
+			if x != nil && e.ctx.Err() == nil {
+				e.recordError("backend", "Local target TCP connection failed: "+x.Error())
+			}
 			if x == nil {
 				c = &resumeBackendConn{Conn: c, first: &firstBackendByte{histogram: &e.nativeFirstResponse}}
 			}
@@ -485,6 +489,7 @@ func (e *Engine) resumeClassicFallback(s Stream, l *link, releaseHeader func()) 
 	releaseHeader()
 	e.resumeFallback.Add(1)
 	if !e.acquireDataUnderPressure(e.ctx) {
+		e.rejectCapacity("peer data capacity reached")
 		_ = writeAll(s, []byte{2})
 		return
 	}
@@ -532,6 +537,12 @@ func newResumeLane(e *Engine, l *link, s Stream) *resumeLane {
 	return &resumeLane{Stream: s, e: e, l: l, credit: credit}
 }
 func (s *resumeLane) ResumeLaneCredit() *rp.LaneCredit { return s.credit }
+func (s *resumeLane) ResumeCarrierDone() <-chan struct{} {
+	if s.l == nil {
+		return nil
+	}
+	return s.l.s.Done()
+}
 func (s *resumeLane) Read(p []byte) (int, error) {
 	n, e := s.Stream.Read(p)
 	if n > 0 {
@@ -585,6 +596,15 @@ func (e *Engine) resumeOutgoing(state *resumeState, c net.Conn, l *link, s Strea
 	} // explicit refusal before any socket read/dial
 	if err != nil || ack[0] != 1 {
 		e.nativeConfirm.finish(start, false)
+		if e.ctx.Err() == nil {
+			if err != nil {
+				e.recordError("forwarding", "Peer did not confirm backend connection: "+err.Error())
+			} else if ack[0] == 2 {
+				e.rejectCapacity("remote peer data limit reached")
+			} else {
+				e.recordError("forwarding", "Peer rejected backend connection; check target service and port at the other end")
+			}
+		}
 		return true
 	}
 	// The only successful reply is emitted after the backend dial, while

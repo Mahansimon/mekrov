@@ -730,6 +730,10 @@ func (f *Flow) RunLane(carrierCtx context.Context, id Binding, l io.ReadWriteClo
 		f.fail(ErrGrace)
 		return ErrGrace
 	}
+	var carrierDone <-chan struct{}
+	if provider, ok := l.(interface{ ResumeCarrierDone() <-chan struct{} }); ok {
+		carrierDone = provider.ResumeCarrierDone()
+	}
 	f.running = true
 	f.attachments++
 	first := f.attachments == 1
@@ -751,6 +755,8 @@ func (f *Flow) RunLane(carrierCtx context.Context, id Binding, l io.ReadWriteClo
 		remaining--
 	case <-ctx.Done():
 		err = ctx.Err()
+	case <-carrierDone:
+		err = io.ErrClosedPipe
 	case <-f.ctx.Done():
 		err = f.ctx.Err()
 	}
