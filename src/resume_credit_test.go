@@ -12,3 +12,12 @@ func TestResumeCreditRateBound(t *testing.T) {
 		}
 	}
 }
+
+func TestResumeRegistryFollowsAdaptiveAdmission(t *testing.T) {
+	if got := resumeRegistryLimit(Config{CapacityMode: "auto", MaxStreams: 1024}); got != 4096 {
+		t.Fatalf("auto registry fixed to initial capacity: %d", got)
+	}
+	if got := resumeRegistryLimit(Config{CapacityMode: "fixed", MaxStreams: 256}); got != 256 {
+		t.Fatalf("fixed quota not respected: %d", got)
+	}
+}

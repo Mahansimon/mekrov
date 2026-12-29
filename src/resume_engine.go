@@ -33,6 +33,13 @@ func resumeCreditLimit(rate float64) int {
 	}
 	return min(1024*1024, max(128*1024, int(rate*12500)))
 }
+func resumeRegistryLimit(c Config) int {
+	if capacityMode(c) == "auto" {
+		return 4096
+	}
+	return min(c.MaxStreams, 4096)
+}
+
 func (e *Engine) currentResumeCreditLimit() int {
 	rate := float64(e.c.FairRateMbps)
 	if e.autoSend != nil {
@@ -270,7 +277,7 @@ func (e *Engine) installResume(l *link, scope [32]byte) bool {
 		pacer = e.autoSend
 	}
 	hooks := rp.Hooks{PaceControl: pacer.waitInterruptible, AckBatch: 128 * 1024, AckDelay: 200 * time.Millisecond, BulkBatch: 4, BulkWireLimit: muxFramePayload, Piggyback: true, Acked: func(n int) { tx.Add(uint64(n)) }, Received: func(n int) { rx.Add(uint64(n)) }, AutoComplete: true, HalfIdle: tcpHalfCloseIdle}
-	state := &resumeState{group: l.lane.Group, scope: scope, reg: rp.NewRegistryWithHooks(scope, min(e.c.MaxStreams, 4096), r.budget, resumeWindow, resumeGrace, hooks)}
+	state := &resumeState{group: l.lane.Group, scope: scope, reg: rp.NewRegistryWithHooks(scope, resumeRegistryLimit(e.c), r.budget, resumeWindow, resumeGrace, hooks)}
 	r.state = state
 	l.resumeCredit = rp.NewLaneCredit(e.currentResumeCreditLimit(), 16*1024)
 	l.resumeScope = scope
