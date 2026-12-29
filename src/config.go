@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -26,7 +27,7 @@ import (
 	"time"
 )
 
-const version = "0.2.11"
+const version = "0.2.12"
 const maxStreams = 2048
 const defaultMaxStreams = 1024
 
@@ -65,6 +66,7 @@ type Config struct {
 	NoiseCipher       string     `json:"noiseCipher,omitempty"`
 	NoiseOverWeb      bool       `json:"noiseOverWeb,omitempty"`
 	TLSHybridOnly     bool       `json:"tlsHybridOnly,omitempty"`
+	DTLSMutualAuth    bool       `json:"dtlsMutualAuth,omitempty"`
 	NoisePrivate      string     `json:"noisePrivate,omitempty"`
 	Overlay4          string     `json:"overlay4,omitempty"`
 	Peer4             string     `json:"peer4,omitempty"`
@@ -91,6 +93,7 @@ type Pair struct {
 	NoiseCipher    string     `json:"noiseCipher,omitempty"`
 	NoiseOverWeb   bool       `json:"noiseOverWeb,omitempty"`
 	TLSHybridOnly  bool       `json:"tlsHybridOnly,omitempty"`
+	DTLSMutualAuth bool       `json:"dtlsMutualAuth,omitempty"`
 	Overlay4       string     `json:"overlay4,omitempty"`
 	Peer4          string     `json:"peer4,omitempty"`
 	Overlay6       string     `json:"overlay6,omitempty"`
@@ -160,8 +163,7 @@ func (c Config) Validate() error {
 			return errors.New("invalid local bind address")
 		}
 	}
-	raw, e := base64.RawURLEncoding.DecodeString(c.Token)
-	if e != nil || len(raw) != 32 {
+	if _, e := pairingSecret(c.Token); e != nil {
 		return errors.New("invalid pairing secret")
 	}
 	if len(c.Endpoints) == 0 || len(c.Endpoints) > 10 {
@@ -181,6 +183,9 @@ func (c Config) Validate() error {
 	}
 	if e := validateRuntimeSettings(c); e != nil {
 		return e
+	}
+	if c.DTLSMutualAuth && !hasRoute(c, "dtls") {
+		return errors.New("mutual DTLS requires a DTLS endpoint")
 	}
 	if c.TLSHybridOnly && !hasTLSCarrier(c) {
 		return errors.New("TLS hybrid key exchange requires a TLS carrier")
@@ -247,7 +252,7 @@ func certFor(host string) (string, string, error) {
 	if e != nil {
 		return "", "", e
 	}
-	cert := &x509.Certificate{SerialNumber: n, Subject: pkix.Name{CommonName: host}, NotBefore: time.Now().Add(-5 * time.Minute), NotAfter: time.Now().AddDate(1, 0, 0), BasicConstraintsValid: true, IsCA: true, KeyUsage: x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}
+	cert := &x509.Certificate{SerialNumber: n, Subject: pkix.Name{CommonName: host}, NotBefore: time.Now().Add(-5 * time.Minute), NotAfter: time.Now().AddDate(5, 0, 0), BasicConstraintsValid: true, IsCA: false, KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}
 	if ip := net.ParseIP(host); ip != nil {
 		cert.IPAddresses = []net.IP{ip}
 	} else {
@@ -294,6 +299,18 @@ func tlsConfig(c Config, server bool, alpn ...string) (*tls.Config, error) {
 		}
 		t.RootCAs = p
 		t.ServerName = c.Host
+		block, _ := pem.Decode([]byte(c.CertPEM))
+		if block == nil {
+			return nil, errors.New("invalid pinned TLS certificate")
+		}
+		// In addition to normal hostname and validity checks, require the exact
+		// paired certificate; a legacy CA certificate must not sign alternatives.
+		t.VerifyConnection = func(state tls.ConnectionState) error {
+			if len(state.PeerCertificates) == 0 || !bytes.Equal(state.PeerCertificates[0].Raw, block.Bytes) {
+				return errors.New("TLS server certificate pin mismatch")
+			}
+			return nil
+		}
 	}
 	return t, nil
 }
@@ -399,6 +416,7 @@ func newServer(name, host, dir, mode, profile, t string, control, service, targe
 		bind = "::"
 	}
 	c := Config{Name: name, Role: "server", Direction: dir, Mode: mode, Profile: profile, Host: host, Endpoints: eps, ListenHost: bind, ServicePort: service, TargetHost: "127.0.0.1", TargetPort: target, Token: token, CertPEM: cert, KeyPEM: key, MaxStreams: defaultMaxStreams, PrivacyPadding: profile != "gaming"}
+	c.DTLSMutualAuth = hasRoute(c, "dtls")
 	for _, ep := range c.Endpoints {
 		if ep.Transport == "mekrov-tcp" {
 			c.NoisePublic, c.NoisePrivate, e = noiseKeyPair()
@@ -417,7 +435,7 @@ func makePair(c Config) (string, error) {
 	if c.Role != "server" {
 		return "", errors.New("only server can export pair")
 	}
-	p := Pair{V: 1, Name: c.Name, Direction: c.Direction, Mode: c.Mode, Profile: c.Profile, Host: c.Host, Endpoints: c.Endpoints, ServicePort: c.ServicePort, TargetPort: c.TargetPort, Token: c.Token, CertPEM: c.CertPEM, PrivacyPadding: c.PrivacyPadding, NoisePublic: c.NoisePublic, NoiseCipher: c.NoiseCipher, NoiseOverWeb: c.NoiseOverWeb, TLSHybridOnly: c.TLSHybridOnly, Overlay4: c.Overlay4, Peer4: c.Peer4, Overlay6: c.Overlay6, Peer6: c.Peer6, TUNForward: c.TUNForward, TUNRelayPort: c.TUNRelayPort, TunnelMTU: c.TunnelMTU}
+	p := Pair{V: 1, Name: c.Name, Direction: c.Direction, Mode: c.Mode, Profile: c.Profile, Host: c.Host, Endpoints: c.Endpoints, ServicePort: c.ServicePort, TargetPort: c.TargetPort, Token: c.Token, CertPEM: c.CertPEM, PrivacyPadding: c.PrivacyPadding, NoisePublic: c.NoisePublic, NoiseCipher: c.NoiseCipher, NoiseOverWeb: c.NoiseOverWeb, TLSHybridOnly: c.TLSHybridOnly, DTLSMutualAuth: c.DTLSMutualAuth, Overlay4: c.Overlay4, Peer4: c.Peer4, Overlay6: c.Overlay6, Peer6: c.Peer6, TUNForward: c.TUNForward, TUNRelayPort: c.TUNRelayPort, TunnelMTU: c.TunnelMTU}
 	b, e := json.Marshal(p)
 	if e != nil {
 		return "", e
@@ -452,7 +470,7 @@ func parsePair(link string) (Config, error) {
 	if ip, e := netip.ParseAddr(p.Host); e == nil && ip.Is6() {
 		bind = "::"
 	}
-	c := Config{Name: p.Name, Role: "client", Direction: p.Direction, Mode: p.Mode, Profile: p.Profile, Host: p.Host, Endpoints: p.Endpoints, ListenHost: bind, ServicePort: p.ServicePort, TargetHost: "127.0.0.1", TargetPort: p.TargetPort, Token: p.Token, CertPEM: p.CertPEM, MaxStreams: defaultMaxStreams, PrivacyPadding: p.PrivacyPadding, NoisePublic: p.NoisePublic, NoiseCipher: p.NoiseCipher, NoiseOverWeb: p.NoiseOverWeb, TLSHybridOnly: p.TLSHybridOnly, TUNForward: p.TUNForward, TUNRelayPort: p.TUNRelayPort, TunnelMTU: p.TunnelMTU}
+	c := Config{Name: p.Name, Role: "client", Direction: p.Direction, Mode: p.Mode, Profile: p.Profile, Host: p.Host, Endpoints: p.Endpoints, ListenHost: bind, ServicePort: p.ServicePort, TargetHost: "127.0.0.1", TargetPort: p.TargetPort, Token: p.Token, CertPEM: p.CertPEM, MaxStreams: defaultMaxStreams, PrivacyPadding: p.PrivacyPadding, NoisePublic: p.NoisePublic, NoiseCipher: p.NoiseCipher, NoiseOverWeb: p.NoiseOverWeb, TLSHybridOnly: p.TLSHybridOnly, DTLSMutualAuth: p.DTLSMutualAuth, TUNForward: p.TUNForward, TUNRelayPort: p.TUNRelayPort, TunnelMTU: p.TunnelMTU}
 	if c.Mode == "tun" {
 		c.Overlay4, c.Peer4, c.Overlay6, c.Peer6 = p.Peer4, p.Overlay4, p.Peer6, p.Overlay6
 	}

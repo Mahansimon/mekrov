@@ -203,6 +203,7 @@ type Engine struct {
 	pendingOpen                      chan struct{}
 	apiSem                           chan struct{}
 	benchSem                         chan struct{}
+	benchNext                        atomic.Int64
 	tunSem                           chan struct{}
 	capacityRejected                 atomic.Uint64
 	capacityLogAt                    atomic.Int64
@@ -224,7 +225,7 @@ func NewEngine(c Config) (*Engine, error) {
 		return nil, e
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	engine := &Engine{listenerErr: make(chan error, 1), c: c, ctx: ctx, cancel: cancel, started: time.Now(), links: map[string]*link{}, errors: map[string]string{}, peerEvents: map[string]peerHistory{}, gate: newAdaptiveGate(c), fairUp: newFairPacer(c.FairRateMbps), fairDown: newFairPacer(c.FairRateMbps), authSem: make(chan struct{}, 32), headerSem: make(chan struct{}, max(256, min(c.MaxStreams*2, 4096))), apiSem: make(chan struct{}, 16), benchSem: make(chan struct{}, 2), tunSem: make(chan struct{}, 16), flows: map[string]*udpFlow{}, lookup: map[udpKey]*udpFlow{}, remote: map[udpKey]*remoteFlow{}}
+	engine := &Engine{listenerErr: make(chan error, 1), c: c, ctx: ctx, cancel: cancel, started: time.Now(), links: map[string]*link{}, errors: map[string]string{}, peerEvents: map[string]peerHistory{}, gate: newAdaptiveGate(c), fairUp: newFairPacer(c.FairRateMbps), fairDown: newFairPacer(c.FairRateMbps), authSem: make(chan struct{}, 32), headerSem: make(chan struct{}, max(256, min(c.MaxStreams*2, 4096))), apiSem: make(chan struct{}, 16), benchSem: make(chan struct{}, 1), tunSem: make(chan struct{}, 16), flows: map[string]*udpFlow{}, lookup: map[udpKey]*udpFlow{}, remote: map[udpKey]*remoteFlow{}}
 	if c.Mode == "tcp" && hasRoute(c, "mekrov-tcp") {
 		engine.pendingOpen = make(chan struct{}, min(256, max(32, c.MaxStreams/2)))
 	}
@@ -534,6 +535,9 @@ func (e *Engine) serveLinkLane(ep Endpoint, s Session, id laneIdentity) {
 	if e.ctx.Err() != nil {
 		s.Close()
 		return
+	}
+	if d, ok := s.(*dtlsSession); ok {
+		d.attachDrops(&e.drops)
 	}
 	l := &link{ep: ep, s: s, lane: id, online: true, pings: map[uint64]chan time.Time{}}
 	var old []*link
@@ -2080,7 +2084,24 @@ func (e *Engine) Status() Stats {
 	}
 	return s
 }
+
+// Limit remote diagnostic traffic independently of concurrent data streams.
+func (e *Engine) admitBenchmark() bool {
+	now := time.Since(e.started).Nanoseconds() + 1
+	for {
+		prev := e.benchNext.Load()
+		if now < prev {
+			return false
+		}
+		if e.benchNext.CompareAndSwap(prev, now+int64(10*time.Second)) {
+			return true
+		}
+	}
+}
 func (e *Engine) handleBench(s Stream) {
+	if !e.admitBenchmark() {
+		return
+	}
 	var h [4]byte
 	if _, err := io.ReadFull(s, h[:]); err != nil {
 		return

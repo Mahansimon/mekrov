@@ -460,10 +460,8 @@ func installConfiguration(c Config, ephemeral, preserveState, newOnly bool) erro
 		if e := validateNewName(c.Name, coreNameTaken); e != nil {
 			return e
 		}
-		if c.Role == "client" {
-			if e := checkPairReuse(c, "", names(), func(n string) (Config, error) { return loadConfig(confPath(n)) }); e != nil {
-				return e
-			}
+		if e := checkPairReuse(c, "", names(), func(n string) (Config, error) { return loadConfig(confPath(n)) }); e != nil {
+			return e
 		}
 	}
 	p := confPath(c.Name)
@@ -614,6 +612,7 @@ func showLink(c Config) {
 	heading("PAIRING LINK")
 	text("  Copy the full line to the client server.", "ice")
 	text("  Treat the pairing link as a password.", "gold")
+	showPairFingerprint(p)
 	fmt.Println(p)
 }
 func qualityBar(r RouteState) string {
@@ -980,7 +979,8 @@ func setupClient(expectedMode ...string) error {
 		return e
 	}
 	showConfigReview(c)
-	text("  Secret and certificate imported. No repeat entry.", "green")
+	text("  Secret and certificate imported. Verify the fingerprint through a separate trusted channel.", "green")
+	showPairFingerprint(v)
 	ok, e := promptBool("Customize local settings", false)
 	if e != nil {
 		return e
@@ -1381,6 +1381,14 @@ func main() {
 				log.Fatal("usage: mekrov --commit-bundle STAGE")
 			}
 			if e := commitBundleCLI(os.Args[2]); e != nil {
+				log.Fatal(e)
+			}
+			return
+		case "--recheck-saved-budget":
+			if len(os.Args) != 2 {
+				log.Fatal("unexpected arguments")
+			}
+			if e := recheckSavedBudgetProfiles(); e != nil {
 				log.Fatal(e)
 			}
 			return

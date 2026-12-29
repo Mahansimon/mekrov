@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"crypto/rand"
 	"crypto/tls"
 	"encoding/binary"
 	"errors"
@@ -447,7 +446,11 @@ func (a *sessionAcceptor) Close() error {
 func newTCPAcceptor(ln net.Listener, t *tls.Config, private, padding bool, noiseCfg *Config) *sessionAcceptor {
 	return newSessionAcceptor(ln, func(ctx context.Context, c net.Conn) (Session, error) {
 		if kc, ok := c.(*kcp.UDPSession); ok {
-			tuneKCP(kc)
+			profile := ""
+			if noiseCfg != nil {
+				profile = noiseCfg.Profile
+			}
+			tuneKCP(kc, profile)
 		}
 		if tc, ok := c.(*net.TCPConn); ok {
 			tuneCarrierTCP(tc)
@@ -499,9 +502,16 @@ func (a *qAcceptor) Close() error { return a.ln.Close() }
 func qConfig(datagrams bool, c Config) *quic.Config {
 	return &quic.Config{EnableDatagrams: datagrams, MaxIdleTimeout: max(30*time.Second, 3*keepalivePeriod(c)), KeepAlivePeriod: keepalivePeriod(c), HandshakeIdleTimeout: handshakeTimeout(c), MaxIncomingStreams: int64(max(128, transportStreamCeiling(c)+64)), MaxIncomingUniStreams: 0}
 }
-func tuneKCP(k *kcp.UDPSession) {
+func kcpProfile(profile string) (int, int, int, int) {
+	if profile == "gaming" {
+		return 1, 10, 2, 0
+	}
+	return 0, 20, 2, 0
+}
+func tuneKCP(k *kcp.UDPSession, profile string) {
 	k.SetStreamMode(true)
-	k.SetNoDelay(0, 20, 2, 0)
+	a, b, c, d := kcpProfile(profile)
+	k.SetNoDelay(a, b, c, d)
 	k.SetWindowSize(128, 128)
 	k.SetMtu(1350)
 }
@@ -535,11 +545,7 @@ func (r *recordConn) Write(p []byte) (int, error) {
 		binary.BigEndian.PutUint16(b, uint16(n))
 		binary.BigEndian.PutUint16(b[2:], uint16(size))
 		copy(b[4:], p[:n])
-		if size > n {
-			if _, e := io.ReadFull(rand.Reader, b[4+n:]); e != nil {
-				return written, e
-			}
-		}
+		// Newly allocated padding is already zeroed and protected by TLS.
 		if e := writeAll(r.Conn, b); e != nil {
 			return written, e
 		}
@@ -1002,7 +1008,7 @@ func dialTransport(ctx context.Context, c Config, ep Endpoint) (session Session,
 			if er != nil {
 				return nil, er
 			}
-			tuneKCP(k)
+			tuneKCP(k, c.Profile)
 			raw = k
 		} else {
 			raw, e = (&net.Dialer{Timeout: connectTimeout(c), KeepAlive: keepalivePeriod(c)}).DialContext(ctx, "tcp", ep.Address)

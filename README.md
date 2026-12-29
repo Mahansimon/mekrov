@@ -14,22 +14,24 @@ Linux x86_64 (amd64) or aarch64 (ARM64) · systemd. Check your server with `unam
 
 **Online · x86_64**
 ```bash
-curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https://github.com/Mahansimon/mekrov/releases/download/v0.2.11/Mekrov-0.2.11.sh -o mekrov.sh && echo 'f676e900ceb956d3c0c8260648a5d11747ae5e8f51ae95ff239d8d15f53b2233  mekrov.sh' | sha256sum -c - && sudo bash mekrov.sh
+curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https://github.com/Mahansimon/mekrov/releases/download/v0.2.12/Mekrov-0.2.12.sh -o mekrov.sh && echo 'e9619f5b618ca48e46b78754c1eb02d86873b2d75909c65a24e6c2aa642b4502  mekrov.sh' | sha256sum -c - && sudo bash mekrov.sh
 ```
 
 **Online · ARM64**
 ```bash
-curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https://github.com/Mahansimon/mekrov/releases/download/v0.2.11/Mekrov-0.2.11-arm64.sh -o mekrov.sh && echo '988525703aaa40fb62f8382a9483caf03d544cc01c67890d176786b95d5372f9  mekrov.sh' | sha256sum -c - && sudo bash mekrov.sh
+curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https://github.com/Mahansimon/mekrov/releases/download/v0.2.12/Mekrov-0.2.12-arm64.sh -o mekrov.sh && echo 'c92476ec3d8558417d3292e204ae6f9f67f0d97d3b0f150ca173e6535c796bd5  mekrov.sh' | sha256sum -c - && sudo bash mekrov.sh
 ```
 
 **Offline:** download one matching file, transfer it to the server and run:
 
-- x86_64: [Mekrov-0.2.11.sh](https://github.com/Mahansimon/mekrov/releases/download/v0.2.11/Mekrov-0.2.11.sh) — `sudo bash Mekrov-0.2.11.sh`
-- ARM64: [Mekrov-0.2.11-arm64.sh](https://github.com/Mahansimon/mekrov/releases/download/v0.2.11/Mekrov-0.2.11-arm64.sh) — `sudo bash Mekrov-0.2.11-arm64.sh`
+- x86_64: [Mekrov-0.2.12.sh](https://github.com/Mahansimon/mekrov/releases/download/v0.2.12/Mekrov-0.2.12.sh) — `sudo bash Mekrov-0.2.12.sh`
+- ARM64: [Mekrov-0.2.12-arm64.sh](https://github.com/Mahansimon/mekrov/releases/download/v0.2.12/Mekrov-0.2.12-arm64.sh) — `sudo bash Mekrov-0.2.12-arm64.sh`
 
 All components are bundled; installation requires no network download on a Linux host with the standard system utilities and systemd. 32-bit ARM is not supported.
 
 To open Mekrov again: `sudo mekrov`.
+
+**Release verification:** 0.2.12 and later use an independent pinned Ed25519 public key for automatic online updates. For a first install or upgrade from an older version, obtain the initial checksum/public key through a trusted channel and see the [security and migration guide](docs/SECURITY-UPDATE.md).
 
 ## Connect
 
@@ -55,7 +57,7 @@ Keep pairing links private. Open only required ports.
 
 ## Update
 
-Mekrov 0.2.6 and later check a RAM-bounded **host-wide runtime TCP memory profile** after creating an eligible reverse backend and on updates. Native AUTO TCP services using any carrier, TUN with explicit TCP forwarding, and managed FRP TCP clients are eligible. The profile is host-wide, not one allocation per tunnel; the original thresholds are saved and unrelated administrator changes are not overwritten. Publishing-only hosts, native fixed-capacity sessions, pure UDP and pure TUN overlays do not trigger it. A host containing another eligible backend may still receive the shared profile. Review or restore under Update → Kernel TCP memory profile (4). The change is runtime-only and does not guarantee latency or uptime.
+Mekrov 0.2.6 and later check a RAM-bounded **host-wide runtime TCP memory profile** after creating an eligible reverse backend and on updates. Native AUTO TCP services using any carrier, TUN with explicit TCP forwarding, and managed FRP TCP clients are eligible. The profile is host-wide, not one allocation per tunnel; the original thresholds are saved and unrelated administrator changes are not overwritten. Publishing-only hosts, native fixed-capacity sessions, pure UDP and pure TUN overlays do not trigger it. A host containing another eligible backend may still receive the shared profile. Review or restore under Update → Kernel TCP memory profile (4). By default the change is runtime-only. On an active saved profile, option 2 enables an optional boot recheck (disable with the same option). After reboot it only reapplies the already approved profile if the original thresholds are unchanged, an eligible backend still exists and fresh measurements justify exactly the same limits; UDP also requires sustained high usage. No fixed sysctl.d settings are written. Restore disables this opt-in. The profile does not guarantee latency or uptime.
 
 **UDP:** eligible reverse AUTO clients with UDP services or UDP carriers, and managed FRP UDP clients/UDP carriers, automatically check the UDP host budget on creation and update. Only two measured near-limit samples plus safe RAM can justify a bounded one-time increase. A separate live admission guard freezes growth under high UDP occupancy for UDP services/exclusively UDP carriers, pausing new flows near exhaustion without evicting existing traffic. Live Analytics reports host memory and IPv4 UDP buffer-error counters, separately from tunnel drops. UDP profile review/restore is under Update → 5. No per-socket buffers or persistent sysctl files are changed; pure TCP paths are not affected by the UDP admission guard. See [Linux UDP memory parameters](https://docs.kernel.org/networking/ip-sysctl.html#udp-variables).
 
@@ -63,6 +65,6 @@ Open `sudo mekrov` → **Update**. The updater checks the latest stable GitHub r
 
 AUTO capacity depends on both hosts' free resources. Established data flows are not evicted by the capacity controller. No claim is made that every server can hold 8192 flows or that every network path can remain continuously available.
 
-See [build and test notes](docs/BUILD.md) and [third-party licenses](licenses/).
+See [build and test notes](docs/BUILD.md), [peer credentials](docs/PEER-CREDENTIALS.md), [security and migration](docs/SECURITY-UPDATE.md) and [third-party licenses](licenses/). Original Mekrov code: [MIT](LICENSE).
 
 Native UDP: healthy flows stay on their carrier; overload is bounded rather than queued without limit. QUIC-DATAGRAM and DTLS can forward larger UDP packets with both peers at 0.2.11 or later. Smaller datagrams retain compatibility. Carrier failure can still require a new association.

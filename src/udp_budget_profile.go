@@ -153,16 +153,25 @@ func udpBudgetProfileMenu() error {
 	p, e := readBudgetProfile(udpBudgetState)
 	if e == nil {
 		fmt.Printf("  Saved original: %s\n  Applied profile: %s\n", p.Before.mb(uint64(os.Getpagesize())), p.Applied.mb(uint64(os.Getpagesize())))
-		opt(1, "↶", "Restore original thresholds", "May restore a smaller host budget")
+		opt(1, "↶", "Restore original thresholds", "May restore a smaller host budget; disables boot profile")
+		enabled, e := showBudgetPersistence(udpBudgetPersist)
+		if e != nil {
+			return e
+		}
 		opt(0, "×", "Back", "")
-		v, e := choose("Select", "0", "0", "1")
+		v, e := choose("Select", "0", "0", "1", "2")
 		if e != nil || v == "0" {
 			return e
+		}
+		if v == "2" {
+			return toggleBudgetPersistence(udpBudgetSysctl, udpBudgetState, udpBudgetPersist, enabled, autoUDPProfileEligible)
 		}
 		if !confirm("Restore original HOST-WIDE UDP memory thresholds?") {
 			return nil
 		}
-		e = withBundleLock(func() error { return restoreBudgetProfile(udpBudgetSysctl, udpBudgetState) })
+		e = withBundleLock(func() error {
+			return restoreBudgetAndDisablePersistence(udpBudgetSysctl, udpBudgetState, udpBudgetPersist)
+		})
 		if e == nil {
 			text("  Original UDP thresholds restored.", "green")
 			pause()

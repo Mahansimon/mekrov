@@ -3,7 +3,7 @@ import argparse,base64,hashlib,tarfile,io,lzma,struct
 parser=argparse.ArgumentParser(description="Build an offline native Mekrov installer")
 parser.add_argument("--arch",choices=("amd64","arm64"),default="amd64")
 args=parser.parse_args()
-version="0.2.11"
+version="0.2.12"
 uname_arch,elf_machine,suffix={"amd64":("x86_64",62,""),"arm64":("aarch64",183,"-arm64")}[args.arch]
 filename=f"Mekrov-{version}{suffix}.sh"
 p=Path("payload")
@@ -79,12 +79,23 @@ for f in "$analytics_service" "$analytics_timer"; do
   [[ -f "$f" ]] && grep -qx '# Managed by Mekrov analytics' "$f" || die "Existing analytics unit is not Mekrov-owned: $f"
  fi
 done
+# Optional boot profile timer never replaces an administrator-owned unit.
+budget_service=/etc/systemd/system/mekrov-budget-recheck.service
+budget_timer=/etc/systemd/system/mekrov-budget-recheck.timer
+budget_units_safe=true
+for f in "$budget_service" "$budget_timer"; do
+ if [[ -L "$f" ]] || { [[ -e "$f" ]] && { [[ ! -f "$f" ]] || ! grep -qx '# Managed by Mekrov budget persistence' "$f"; }; }; then
+  budget_units_safe=false
+  printf 'Mekrov: boot profile unit not manager-owned; leaving unchanged: %s\n' "$f" >&2
+ fi
+done
 if [[ ! -f "$marker" || "$(cat "$marker")" != "ARCHIVE_HASH" ]] || ! cmp -s "$work/files/mekrov" "$dest/mekrov" || ! cmp -s "$work/files/frpc" "$dest/frpc" || ! cmp -s "$work/files/frps" "$dest/frps"; then
  stage="$(mktemp -d /opt/.mekrov-stage.XXXXXX)"
  cp -a "$work/files/." "$stage/"
  printf '%s\n' 'ARCHIVE_HASH' > "$stage/.mekrov-owned"
  # Analytics systemd service is skipped when old binary generation is restored.
  : > "$stage/.analytics-v1"
+ : > "$stage/.budget-persist-v1"
  (
   cd "$stage"
   sha256sum mekrov frpc frps .mekrov-owned > .mekrov-binaries.sha256
@@ -148,6 +159,48 @@ install -o root -g root -m 0644 "$work/analytics.service" "$analytics_service"
 install -o root -g root -m 0644 "$work/analytics.timer" "$analytics_timer"
 if ! systemctl daemon-reload || ! systemctl enable --now mekrov-analytics.timer; then
  printf 'Mekrov: analytics timer could not start; existing tunnels remain unchanged.\n' >&2
+fi
+# Boot rechecks are separate from daemon lifecycle and only execute for a
+# previously approved runtime profile whose operator enabled persistence.
+# Retrying on a timer allows UDP to demonstrate sustained near-limit usage
+# after boot; it never reapplies a profile twice within a boot.
+if [[ "$budget_units_safe" == true ]]; then
+ cat > "$work/budget-recheck.service" <<'MEKROV_BUDGET_SERVICE'
+# Managed by Mekrov budget persistence
+[Unit]
+Description=Mekrov opt-in boot memory profile recheck
+After=systemd-sysctl.service
+ConditionPathExists=/opt/mekrov/.budget-persist-v1
+ConditionPathExists=|/var/lib/mekrov/tcp-memory-profile.persist
+ConditionPathExists=|/var/lib/mekrov/udp-memory-profile.persist
+[Service]
+Type=oneshot
+ExecStart=/opt/mekrov/mekrov --recheck-saved-budget
+TimeoutStartSec=10
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+ReadWritePaths=/var/lib/mekrov -/opt/.mekrov-install.lock -/proc/sys/net/ipv4/tcp_mem -/proc/sys/net/ipv4/udp_mem
+MEKROV_BUDGET_SERVICE
+ cat > "$work/budget-recheck.timer" <<'MEKROV_BUDGET_TIMER'
+# Managed by Mekrov budget persistence
+[Unit]
+Description=Mekrov safe optional boot memory profile recheck
+[Timer]
+OnBootSec=45s
+OnCalendar=minutely
+AccuracySec=5s
+Unit=mekrov-budget-recheck.service
+[Install]
+WantedBy=timers.target
+MEKROV_BUDGET_TIMER
+ if ! install -o root -g root -m 0644 "$work/budget-recheck.service" "$budget_service" || ! install -o root -g root -m 0644 "$work/budget-recheck.timer" "$budget_timer" || ! systemctl daemon-reload || ! systemctl enable --now mekrov-budget-recheck.timer; then
+  printf 'Mekrov: optional boot profile timer unavailable; existing tunnels remain unchanged.\n' >&2
+ fi
 fi
 printf 'Mekrov ready. Existing tunnel services unchanged.\n'
 case "${1:-}" in

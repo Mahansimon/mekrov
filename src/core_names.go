@@ -93,8 +93,8 @@ func checkPairReuse(c Config, omit string, existing []string, load func(string) 
 		if e != nil {
 			continue
 		}
-		if old.Role == "client" && old.Token == c.Token {
-			return fmt.Errorf("this pairing is already configured as %q; use Manage Tunnels instead", n)
+		if old.Role == c.Role && samePairingSecret(old.Token, c.Token) {
+			return fmt.Errorf("this pairing credential is already configured as %q; use an independent tunnel and pairing instead", n)
 		}
 	}
 	return nil

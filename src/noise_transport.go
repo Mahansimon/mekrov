@@ -182,7 +182,7 @@ func noiseHandshake(raw net.Conn, c Config, server bool) (net.Conn, error) {
 	if e != nil {
 		return nil, e
 	}
-	psk, e := base64.RawURLEncoding.DecodeString(c.Token)
+	psk, e := pairingSecret(c.Token)
 	if e != nil {
 		return nil, e
 	}
@@ -282,9 +282,9 @@ func (n *noiseRecord) Write(p []byte) (int, error) {
 		binary.BigEndian.PutUint16(plain, uint16(count))
 		copy(plain[2:], p[:count])
 		if size > count+2 {
-			if _, e := io.ReadFull(rand.Reader, plain[count+2:]); e != nil {
-				return w, e
-			}
+			// Length padding is inside AEAD; zeros are indistinguishable on wire.
+			// Clear reused plaintext to avoid accidentally encrypting stale data.
+			clear(plain[count+2:])
 		}
 		var h [2]byte
 		binary.BigEndian.PutUint16(h[:], uint16(size+16))

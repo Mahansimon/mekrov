@@ -2,7 +2,9 @@ package main
 
 import (
 	"context"
+	"crypto/ed25519"
 	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -14,15 +16,20 @@ import (
 	"testing"
 )
 
+var fixtureSigningKey = ed25519.NewKeyFromSeed(make([]byte, ed25519.SeedSize)) // test-only
+var fixturePublicKey = fixtureSigningKey.Public().(ed25519.PublicKey)
+
 func releaseFixture(ver string, payload []byte) (updateRelease, []byte) {
 	tag := "v" + ver
 	name, _ := installerAssetName(ver, runtime.GOARCH)
 	sum := fmt.Sprintf("%x  %s\n", sha256.Sum256(payload), name)
+	sig := ed25519.Sign(fixtureSigningKey, []byte(sum))
 	return updateRelease{
 		Tag: tag,
 		Assets: []updateAsset{
 			{Name: name, URL: updateReleaseURL + tag + "/" + name, State: "uploaded", Size: int64(len(payload)), Digest: fmt.Sprintf("sha256:%x", sha256.Sum256(payload))},
 			{Name: "SHA256SUMS", URL: updateReleaseURL + tag + "/SHA256SUMS", State: "uploaded", Size: int64(len(sum)), Digest: fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(sum)))},
+			{Name: "SHA256SUMS.ed25519", URL: updateReleaseURL + tag + "/SHA256SUMS.ed25519", State: "uploaded", Size: int64(len(sig)), Digest: fmt.Sprintf("sha256:%x", sha256.Sum256(sig))},
 		},
 	}, []byte(sum)
 }
@@ -40,6 +47,8 @@ func updaterMock(r updateRelease, sums, payload []byte) *http.Client {
 			b = payload
 		case r.Assets[1].URL:
 			b = sums
+		case updateReleaseURL + r.Tag + "/SHA256SUMS.ed25519":
+			b = ed25519.Sign(fixtureSigningKey, sums)
 		default:
 			return &http.Response{StatusCode: 404, Body: io.NopCloser(strings.NewReader("")), ContentLength: 0, Header: http.Header{}}, nil
 		}
@@ -86,7 +95,7 @@ func TestUpdateDownloadChecks(t *testing.T) {
 		t.Fatalf("metadata: %v", e)
 	}
 	out := filepath.Join(t.TempDir(), "package.sh")
-	if e = fetchStableBundle(ctx, hc, s, out); e != nil {
+	if e = fetchStableBundle(ctx, hc, s, out, fixturePublicKey); e != nil {
 		t.Fatal(e)
 	}
 	if b, e := os.ReadFile(out); e != nil || string(b) != string(payload) {
@@ -101,7 +110,7 @@ func TestUpdateDownloadChecks(t *testing.T) {
 	}
 	for _, bad := range [][]byte{[]byte(strings.Repeat("x", len(payload))), payload[:len(payload)-1], append(append([]byte{}, payload...), byte('x'))} {
 		p := filepath.Join(t.TempDir(), "package.sh")
-		if e = fetchStableBundle(ctx, updaterMock(rel, sums, bad), s, p); e == nil {
+		if e = fetchStableBundle(ctx, updaterMock(rel, sums, bad), s, p, fixturePublicKey); e == nil {
 			t.Fatal("bad bundle accepted")
 		}
 		if _, e = os.Stat(p); !os.IsNotExist(e) {
@@ -109,12 +118,12 @@ func TestUpdateDownloadChecks(t *testing.T) {
 		}
 	}
 	badSums := append(append([]byte{}, sums...), byte('x'))
-	if e = fetchStableBundle(ctx, updaterMock(rel, badSums, payload), s, filepath.Join(t.TempDir(), "bad.sh")); e == nil {
+	if e = fetchStableBundle(ctx, updaterMock(rel, badSums, payload), s, filepath.Join(t.TempDir(), "bad.sh"), fixturePublicKey); e == nil {
 		t.Fatal("incorrect SHA256SUMS asset accepted")
 	}
 	// Asset digest mismatch even when checksums file and package agree.
 	s.bundle.Digest = "sha256:" + strings.Repeat("0", 64)
-	if e = fetchStableBundle(ctx, hc, s, filepath.Join(t.TempDir(), "bad.sh")); e == nil {
+	if e = fetchStableBundle(ctx, hc, s, filepath.Join(t.TempDir(), "bad.sh"), fixturePublicKey); e == nil {
 		t.Fatal("asset digest disagreement accepted")
 	}
 }
@@ -298,5 +307,47 @@ func TestUpdateSelectsExactArchitecture(t *testing.T) {
 	r.Assets = []updateAsset{asset(arm), asset("SHA256SUMS")}
 	if _, e = selectStableUpdateForArch(r, "0.2.6", "amd64"); e == nil {
 		t.Fatal("amd64 accepted ARM fallback")
+	}
+}
+
+func TestPinnedUpdateTrustAndExplicitOverride(t *testing.T) {
+	root := t.TempDir()
+	if err := os.Chmod(root, 0700); err != nil {
+		t.Fatal(err)
+	}
+	p := filepath.Join(root, "update-public-key")
+	pinned := hex.EncodeToString(fixturePublicKey)
+	key, err := trustedUpdateSigningKey(p, uint32(os.Getuid()), pinned)
+	if err != nil || !key.Equal(fixturePublicKey) {
+		t.Fatal("embedded trust not selected", err)
+	}
+	if _, err = trustedUpdateSigningKey(p, uint32(os.Getuid()), ""); err == nil {
+		t.Fatal("accepted missing trust")
+	}
+	override, _, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(p, []byte(hex.EncodeToString(override)+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	key, err = trustedUpdateSigningKey(p, uint32(os.Getuid()), pinned)
+	if err != nil || !key.Equal(override) {
+		t.Fatal("explicit trusted override ignored", err)
+	}
+	if err = os.WriteFile(p, []byte("invalid"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = trustedUpdateSigningKey(p, uint32(os.Getuid()), pinned); err == nil {
+		t.Fatal("invalid override silently fell back to embedded key")
+	}
+	if err = os.Remove(p); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.Symlink(filepath.Join(root, "missing"), p); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = trustedUpdateSigningKey(p, uint32(os.Getuid()), pinned); err == nil {
+		t.Fatal("unsafe symlink accepted")
 	}
 }

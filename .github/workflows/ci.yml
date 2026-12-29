@@ -1,0 +1,57 @@
+name: Go regression
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: amd64
+            frp_sha256: 2cd1ea94ad059d457d52a74a5346fa7807ed196187405e834f5547df20ee4394
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+            frp_sha256: 3e871c34999cc25a20078fe3ccd3e58c6bdd339abe7a07320c5431cb08f0ce2d
+    runs-on: ${{ matrix.runner }}
+    defaults:
+      run:
+        working-directory: src
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: src/go.mod
+          cache-dependency-path: src/go.sum
+      - name: Fetch and verify official FRP test components
+        env:
+          ARCH: ${{ matrix.arch }}
+          DIGEST: ${{ matrix.frp_sha256 }}
+        run: |
+          set -euo pipefail
+          asset="frp_0.72.1_linux_${ARCH}.tar.gz"
+          curl --fail --location --retry 3 "https://github.com/fatedier/frp/releases/download/v0.72.1/${asset}" -o "$RUNNER_TEMP/$asset"
+          printf '%s  %s\n' "$DIGEST" "$RUNNER_TEMP/$asset" | sha256sum --check
+          tar -xzf "$RUNNER_TEMP/$asset" -C "$RUNNER_TEMP"
+          printf 'MEKROV_FRP_TEST_DIR=%s\n' "$RUNNER_TEMP/frp_0.72.1_linux_${ARCH}" >> "$GITHUB_ENV"
+      - name: Verify the embedded public release key
+        run: |
+          python3 - <<'PYKEY'
+          import pathlib,re
+          public=pathlib.Path('../RELEASE-PUBLIC-KEY').read_text().strip()
+          source=pathlib.Path('update.go').read_text()
+          if not re.fullmatch(r'[0-9a-f]{64}',public) or f'const releasePublicKeyHex = "{public}"' not in source:
+              raise SystemExit('Public release key does not match the binary pin')
+          PYKEY
+      - run: go mod verify
+      - run: go vet ./...
+      - run: go test -race -count=1 -timeout=10m ./...
+      - run: go build -trimpath .
+      - run: cd third_party/yamux && go test -race -short -count=1 -timeout=5m ./...
+      - name: Scan reachable Go vulnerabilities
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...

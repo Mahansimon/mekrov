@@ -76,7 +76,7 @@ not infer that every server can sustain that many connections.
 - Encrypted configuration backups use Argon2id and AES-256-GCM. Restore rejects
   collisions, recreates managed unit files, and leaves restored services stopped
   and disabled. Review addresses and ports before start; enable at boot separately.
-- Updates verify exact stable-release metadata, file length and SHA-256, then
+- Updates verify exact stable-release metadata, independent Ed25519 signature, file length and SHA-256, then
   verify the contained component hashes. Installation stages binaries via a
   Linux atomic directory exchange and retains the previous binary bundle.
   Running processes are not restarted automatically; activation and rollback
@@ -376,3 +376,19 @@ roundtrips. The local collapse/recovery fixture for 2,600 native TCP sessions
 with 90 heavy flows, two Go worker lanes and GOMEMLIMIT=1700MiB verified
 126,222,336 bulk bytes, 55 short requests, zero transfer errors and zero
 carrier-group reconnect. These controlled tests are not WAN certification.
+
+
+## Release 0.2.12 security and test coverage
+
+See [Security hardening and migration](SECURITY-UPDATE.md) and
+[Peer credentials](PEER-CREDENTIALS.md). The root MIT license applies only to
+original Mekrov source; all third-party license notices remain intact.
+
+The updater is pinned to the independently generated release public key,
+recorded in `RELEASE-PUBLIC-KEY`. Sign both installer hashes together on the
+maintainer's trusted signing machine with `scripts/sign_release.sh` before
+publishing a release. Never add private signing keys to sources or CI.
+
+The GitHub workflow builds and runs race regressions and FRP integration on
+AMD64/ARM64, and scans reachable Go vulnerabilities. Local cross-architecture
+emulation is a distinct check, not a physical ARM64 or WAN test.

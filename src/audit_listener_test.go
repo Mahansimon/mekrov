@@ -190,11 +190,15 @@ func TestDTLSHandshakeDoesNotBlockOtherPeers(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer raw.Close()
-	stalled, err := dtls.Server(raw, silent.LocalAddr(), dtlsConfig(c))
+	cfg, err := dtlsConfig(c)
 	if err != nil {
 		t.Fatal(err)
 	}
-	listener, err := dtls.Listen("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)}, dtlsConfig(c))
+	stalled, err := dtls.Server(raw, silent.LocalAddr(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	listener, err := dtls.Listen("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)}, cfg)
 	if err != nil {
 		t.Fatal(err)
 	}

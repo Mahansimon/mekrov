@@ -109,8 +109,7 @@ func (f FRPConfig) validate() error {
 	if f.Control == f.Published {
 		return errors.New("FRP control and published ports must differ")
 	}
-	t, e := base64.RawURLEncoding.DecodeString(f.Token)
-	if e != nil || len(t) != 32 {
+	if _, e := pairingSecret(f.Token); e != nil {
 		return errors.New("invalid token")
 	}
 	if len(f.CertPEM) > 16000 || len(f.KeyPEM) > 16000 || !x509.NewCertPool().AppendCertsFromPEM([]byte(f.CertPEM)) {
@@ -589,12 +588,16 @@ func frpReadLink() (string, error) {
 	}
 	return prompt("Paste FRP pairing link", "")
 }
-func frpAdvanced(f *FRPConfig) error {
+func frpAdvanced(f *FRPConfig, imported ...bool) error {
 	var e error
 	heading("ADVANCED SETTINGS · ENTER KEEPS VALUE")
 	text("  Pinned TLS and token authentication remain enabled.", "green")
+	oldBackend := f.targetHost()
 	if f.TargetHost, e = prompt("Backend address (on foreign host)", f.targetHost()); e != nil {
 		return e
+	}
+	if (f.TargetHost != oldBackend || (len(imported) > 0 && imported[0])) && !localBackend(f.TargetHost) && !confirm("Allow forwarding to non-loopback backend "+f.TargetHost+"?") {
+		return errors.New("backend change cancelled")
 	}
 	if f.Role == "server" {
 		def := f.BindHost
@@ -652,13 +655,60 @@ func frpShowPair(f FRPConfig) error {
 	}
 	heading("PRIVATE PAIRING LINK")
 	text("  Copy the full link to the foreign client. Keep it private.", "gold")
+	showPairFingerprint(p)
 	fmt.Println(p)
 	return nil
 }
+
+// mergeFRPClientPair updates the selected peer, preserving this client's local
+// backend and dial settings. The UDP packet size and remote endpoints remain paired.
+func mergeFRPClientPair(old, pair FRPConfig) (FRPConfig, error) {
+	if old.Role != "client" || pair.Role != "client" {
+		return FRPConfig{}, errors.New("client pairing required")
+	}
+	pair.Name = old.Name
+	pair.TargetHost, pair.Target = old.TargetHost, old.Target
+	pair.DialTimeout, pair.DialKeepalive = old.DialTimeout, old.DialKeepalive
+	return pair, pair.validate()
+}
+
 func frpEdit(n string) error {
 	f, e := loadFRP(n)
 	if e != nil {
 		return e
+	}
+	if f.Role == "client" {
+		action, err := choose("Edit FRP client", "local", "local", "import-pair", "back")
+		if err != nil || action == "back" {
+			return err
+		}
+		if action == "import-pair" {
+			link, err := frpReadLink()
+			if err != nil {
+				return err
+			}
+			paired, err := parseFRPLink(link)
+			if err != nil {
+				return err
+			}
+			showPairFingerprint(link)
+			text("  Existing local backend and dial settings will be retained.", "dim")
+			merged, err := mergeFRPClientPair(f, paired)
+			if err != nil {
+				return err
+			}
+			frpSummary(merged)
+			if !confirm("Apply to the selected client after verifying the fingerprint with the server separately?") {
+				return nil
+			}
+			if err = installFRP(merged); err != nil {
+				return err
+			}
+			text("  Updated FRP pairing saved.", "green")
+			showConnectionState(n, true)
+			pause()
+			return nil
+		}
 	}
 	title("EDIT FRP TUNNEL", n+" · Enter keeps the current value")
 	oldHost := f.Host
@@ -687,9 +737,15 @@ func frpEdit(n string) error {
 				return e
 			}
 		}
-		rotate, e := choose("Regenerate pairing identity", "no", "no", "yes")
+		rotate, e := choose("Regenerate pairing identity", "no", "no", "renew-cert", "yes")
 		if e != nil {
 			return e
+		}
+		if rotate == "renew-cert" {
+			f.CertPEM, f.KeyPEM, e = certFor(f.Host)
+			if e != nil {
+				return e
+			}
 		}
 		if rotate == "yes" {
 			f.Token, e = randomToken()
@@ -802,10 +858,11 @@ func frpAdapterMenu() error {
 			return e
 		}
 		title("CREATE FRP CLIENT", "Step 2/2 · Backend and review")
+		showPairFingerprint(p)
 		if f.Target, e = portAsk("Backend inbound port (local)", f.Target); e != nil {
 			return e
 		}
-		if e = frpAdvanced(&f); e != nil {
+		if e = frpAdvanced(&f, true); e != nil {
 			return e
 		}
 		frpSummary(f)

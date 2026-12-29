@@ -931,6 +931,11 @@ func TestHalfClose(t *testing.T) {
 }
 
 func TestHalfCloseSessionShutdown(t *testing.T) {
+	t.Run("ObservedShutdown", func(t *testing.T) { testHalfCloseSessionShutdown(t, true) })
+	t.Run("InFlightShutdown", func(t *testing.T) { testHalfCloseSessionShutdown(t, false) })
+}
+
+func testHalfCloseSessionShutdown(t *testing.T, waitForReceiver bool) {
 	client, server := testClientServer(t)
 
 	// dataSize must be large enough to ensure the server will send a window
@@ -955,6 +960,13 @@ func TestHalfCloseSessionShutdown(t *testing.T) {
 		t.Fatalf("err: %v", err)
 	}
 
+	// A successful stream.Write only means the transport accepted the data.
+	// Ping is ordered after those frames on this carrier, so its reply also
+	// proves that the receiving session has buffered the full payload before
+	// we close. No application reader has drained that buffer yet.
+	if _, err := client.Ping(); err != nil {
+		t.Fatalf("confirm delivery before closing: %v", err)
+	}
 	if err := stream.Close(); err != nil {
 		t.Fatalf("err: %v", err)
 	}
@@ -965,8 +977,25 @@ func TestHalfCloseSessionShutdown(t *testing.T) {
 		t.Fatalf("err: %v", err)
 	}
 
+	// A close on the sending side does not synchronize the receiver's
+	// receive loop. Before that loop observes shutdown, returning both
+	// buffered bytes and an error from a racing window update is legal
+	// io.Reader behavior. Test the already-shut-down contract separately
+	// from that in-flight close; both must preserve every payload byte.
+	if waitForReceiver {
+		select {
+		case <-server.CloseChan():
+		case <-time.After(5 * time.Second):
+			t.Fatal("receiving session did not observe peer shutdown")
+		}
+	}
 	buf := make([]byte, dataSize)
-	n, err := stream2.Read(buf)
+	var n int
+	if waitForReceiver {
+		n, err = stream2.Read(buf)
+	} else {
+		n, err = io.ReadFull(stream2, buf)
+	}
 	if err != nil {
 		t.Fatalf("err: %v", err)
 	}
@@ -974,7 +1003,14 @@ func TestHalfCloseSessionShutdown(t *testing.T) {
 		t.Fatalf("bad: %v", n)
 	}
 
+	if !bytes.Equal(buf, data) {
+		t.Fatal("buffered payload was corrupted during shutdown")
+	}
+
 	// EOF after close
+	if err := stream2.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
 	n, err = stream2.Read(buf)
 	if err != io.EOF {
 		t.Fatalf("err: %v", err)
@@ -1283,7 +1319,10 @@ func TestLargeWindow(t *testing.T) {
 	}
 	defer stream2.Close()
 
-	err = stream.SetWriteDeadline(time.Now().Add(10 * time.Millisecond))
+	// This checks that the advertised window accepts a full write even
+	// without an application reader, not that TLS or the race detector
+	// schedules a loopback transfer in 10 ms.
+	err = stream.SetWriteDeadline(time.Now().Add(time.Second))
 	if err != nil {
 		t.Fatalf("err: %v", err)
 	}

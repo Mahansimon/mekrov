@@ -15,7 +15,7 @@
 </div>
 
 ```bash
-curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https://github.com/Mahansimon/mekrov/releases/download/v0.2.11/Mekrov-0.2.11.sh -o mekrov.sh && echo 'f676e900ceb956d3c0c8260648a5d11747ae5e8f51ae95ff239d8d15f53b2233  mekrov.sh' | sha256sum -c - && sudo bash mekrov.sh
+curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https://github.com/Mahansimon/mekrov/releases/download/v0.2.12/Mekrov-0.2.12.sh -o mekrov.sh && echo 'e9619f5b618ca48e46b78754c1eb02d86873b2d75909c65a24e6c2aa642b4502  mekrov.sh' | sha256sum -c - && sudo bash mekrov.sh
 ```
 
 <div dir="rtl">
@@ -25,17 +25,19 @@ curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https
 </div>
 
 ```bash
-curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https://github.com/Mahansimon/mekrov/releases/download/v0.2.11/Mekrov-0.2.11-arm64.sh -o mekrov.sh && echo '988525703aaa40fb62f8382a9483caf03d544cc01c67890d176786b95d5372f9  mekrov.sh' | sha256sum -c - && sudo bash mekrov.sh
+curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https://github.com/Mahansimon/mekrov/releases/download/v0.2.12/Mekrov-0.2.12-arm64.sh -o mekrov.sh && echo 'c92476ec3d8558417d3292e204ae6f9f67f0d97d3b0f150ca173e6535c796bd5  mekrov.sh' | sha256sum -c - && sudo bash mekrov.sh
 ```
 
 <div dir="rtl">
+
+از نسخه 0.2.12 بررسی امضای مستقل Ed25519 آپدیت‌های آنلاین به‌طور خودکار انجام می‌شود. در نصب نخست یا ارتقا از نسخه‌های قدیمی، هش/کلید عمومی را از مسیر قابل‌اعتماد مستقل بررسی کنید. [راهنمای امنیت و مهاجرت](docs/SECURITY-UPDATE.md)
 
 ## نصب آفلاین
 
 فقط فایل مناسب معماری سرور را دانلود و منتقل کنید؛ همه اجزا داخل آن هستند و نیازی به دانلود پکیج در زمان نصب نیست.
 
-- [x86_64](https://github.com/Mahansimon/mekrov/releases/download/v0.2.11/Mekrov-0.2.11.sh): `sudo bash Mekrov-0.2.11.sh`
-- [ARM64](https://github.com/Mahansimon/mekrov/releases/download/v0.2.11/Mekrov-0.2.11-arm64.sh): `sudo bash Mekrov-0.2.11-arm64.sh`
+- [x86_64](https://github.com/Mahansimon/mekrov/releases/download/v0.2.12/Mekrov-0.2.12.sh): `sudo bash Mekrov-0.2.12.sh`
+- [ARM64](https://github.com/Mahansimon/mekrov/releases/download/v0.2.12/Mekrov-0.2.12-arm64.sh): `sudo bash Mekrov-0.2.12-arm64.sh`
 
 ARM سی‌ودوبیتی پشتیبانی نمی‌شود. سیستم باید ابزارهای پایه لینوکس و systemd را داشته باشد.
 
@@ -44,6 +46,8 @@ ARM سی‌ودوبیتی پشتیبانی نمی‌شود. سیستم باید 
 در تونل TCP اختصاصی، وقتی هر دو طرف سازگار باشند، اتصال‌ها بین حداکثر چهار کانال مستقل تقسیم می‌شوند. کنترل تطبیقی سرعت بر اساس ارسال تأییدشدهٔ فعلی و اولویت محدود درخواست‌های کوچک، انتظار پشت ترافیک حجیم را کاهش می‌دهد؛ اتصال‌های کانال قطع‌شده قابل انتقال نیستند. تحلیل زنده RTT واقعی TCP و تأخیر پروب تانل را جدا نشان می‌دهد. محافظ داخلی حافظه TCP و صف اتصال‌های در انتظار تنظیمات سراسری را تغییر نمی‌دهند. از نسخه ۰٫۲٫۶، هنگام ساخت و آپدیت کلاینت ریورسِ دارای سرویس TCP با ظرفیت AUTO، در همه ترنسپورت‌ها، TUN با فوروارد TCP و FRP با پروکسی TCP، در صورت کافی بودن RAM پروفایل موقت و سراسری حافظه TCP بررسی و در صورت نیاز اعمال می‌شود. UDP خالص، TUN بدون فوروارد TCP، میزبان صرفاً منتشرکننده و ظرفیت Fixed در موتور اصلی به‌تنهایی این تغییر را فعال نمی‌کنند. این تنظیم برای کل میزبان است، نه به‌ازای هر تانل. مقدار قبلی حفظ می‌شود و از گزینه ۴ منوی Update قابل بازگردانی است؛ تضمین پینگ یا عدم قطعی نیست.
 
 **UDP:** برای کلاینت‌های ریورس AUTO دارای سرویس یا ترنسپورت UDP و کلاینت‌های FRP واجد شرایط، هنگام ساخت و آپدیت حافظه UDP جداگانه بررسی می‌شود. فقط وقتی دو نمونه نزدیک سقف حافظه و RAM کافی باشند، افزایش محدود و قابل بازگشت انجام می‌شود. محافظ زنده هنگام فشار، رشد اتصال‌های جدید UDP را متوقف می‌کند بدون اینکه اتصال‌های موجود را قطع کند. حافظه میزبان و شمارنده خطای بافر IPv4 جدا از افت بسته تانل نمایش داده می‌شوند. مدیریت و بازگردانی پروفایل UDP از Update گزینه ۵؛ هیچ فایل sysctl دائمی یا اندازه بافر سوکت تغییر نمی‌کند.
+
+**ماندگاری اختیاری پس از ریبوت:** در پروفایل فعال TCP یا UDP (گزینه ۴ یا ۵ در Update)، گزینه ۲ بررسی خودکار پروفایل پس از ریبوت را روشن/خاموش می‌کند. پیش‌فرض خاموش است. پس از ریبوت فقط اگر مقادیر اصلی مدیر سیستم تغییر نکرده باشند، سرویس ریورس AUTO واجد شرایط وجود داشته باشد و اندازه‌گیری مجدد RAM و فشار (برای UDP دو نمونه) دقیقاً همان محدودیت تأییدشده را توجیه کند، پروفایل یک‌بار اعمال می‌شود. هیچ فایل sysctl دائمی نوشته نمی‌شود. بازگردانی پروفایل، ماندگاری را نیز خاموش می‌کند.
 
 ## راه‌اندازی
 
@@ -78,3 +82,6 @@ ARM سی‌ودوبیتی پشتیبانی نمی‌شود. سیستم باید 
 </div>
 
 UDP بومی: جریان روی مسیر سالم خود می‌ماند و صف در فشار محدود است. برای انتقال بسته‌های بزرگ UDP روی QUIC-DATAGRAM و DTLS، هر دو سرور باید نسخه 0.2.11 یا جدیدتر را داشته باشند. بسته‌های کوچک سازگار باقی می‌مانند. خرابی واقعی مسیر ممکن است به ساخت اتصال جدید نیاز داشته باشد.
+
+
+مجوز کد اصلی Mekrov: [MIT](LICENSE). مجوزهای وابستگی‌ها و کدهای جانبی در [licenses](licenses/) محفوظ‌اند. [راهنمای مدیریت اعتبارنامه هر تانل](docs/PEER-CREDENTIALS.md).

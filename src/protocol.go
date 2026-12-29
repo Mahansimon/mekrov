@@ -26,8 +26,19 @@ const (
 )
 const maxDatagram = 1100
 
+func pairingSecret(token string) ([]byte, error) {
+	k, err := base64.RawURLEncoding.DecodeString(token)
+	if err != nil || len(k) != 32 || base64.RawURLEncoding.EncodeToString(k) != token {
+		return nil, errors.New("invalid pairing secret")
+	}
+	return k, nil
+}
+
 func authMAC(token string, nonce []byte) []byte {
-	k, _ := base64.RawURLEncoding.DecodeString(token)
+	k, err := pairingSecret(token)
+	if err != nil {
+		return nil
+	}
 	m := hmac.New(sha256.New, k)
 	m.Write([]byte("Mekrov-v1-peer-auth"))
 	m.Write(nonce)
@@ -45,7 +56,10 @@ type laneIdentity struct {
 }
 
 func laneMAC(token string, hello, nonce []byte) []byte {
-	k, _ := base64.RawURLEncoding.DecodeString(token)
+	k, err := pairingSecret(token)
+	if err != nil {
+		return nil
+	}
 	m := hmac.New(sha256.New, k)
 	m.Write([]byte("Mekrov-v2-peer-auth"))
 	m.Write(hello)
@@ -60,6 +74,9 @@ func authenticate(ctx context.Context, s Session, token string, server bool) err
 
 func authenticateLane(ctx context.Context, s Session, token string, server, allowMulti bool, want laneIdentity) (laneIdentity, error) {
 	var result laneIdentity
+	if _, err := pairingSecret(token); err != nil {
+		return result, err
+	}
 	if _, ok := s.(*dtlsSession); ok {
 		return result, nil
 	}

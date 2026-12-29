@@ -186,6 +186,13 @@ func showAdvancedSummary(c Config) {
 	if hasTLSCarrier(c) {
 		fmt.Printf("  TLS hybrid-only key exchange: %t\n", c.TLSHybridOnly)
 	}
+	if hasRoute(c, "dtls") {
+		if c.DTLSMutualAuth {
+			text("  DTLS: pinned server + authenticated client certificate", "green")
+		} else {
+			text("  Legacy DTLS: shared PSK; upgrade paired settings on both hosts", "gold")
+		}
+	}
 	if c.NoisePublic != "" {
 		fmt.Printf("  Noise suite: %s · Web layer: %t\n", noiseCipherLabel(c), c.NoiseOverWeb)
 		fmt.Printf("  Encrypted record padding: %t\n", c.PrivacyPadding)
@@ -273,9 +280,13 @@ func editLocalSettings(c *Config) error {
 			}
 		}
 	} else if c.Mode != "tun" || c.TUNForward != "" {
+		oldBackend := c.TargetHost
 		c.TargetHost, e = promptHost("Local backend IP or domain", c.TargetHost)
 		if e != nil {
 			return e
+		}
+		if c.TargetHost != oldBackend && !localBackend(c.TargetHost) && !confirm("Allow forwarding to non-loopback backend "+c.TargetHost+"?") {
+			return errors.New("backend change cancelled")
 		}
 		c.TargetPort, e = portAsk("Local backend port", c.TargetPort)
 		if e != nil {
@@ -292,6 +303,32 @@ func editWireAdvanced(c *Config) error {
 		return errors.New("shared settings must be exported by the server")
 	}
 	heading("PAIRED ENCRYPTION")
+	if hasRoute(*c, "dtls") {
+		// Existing legacy configurations remain unchanged when Enter is used.
+		// New DTLS endpoints begin in mutual mode; transitions are deliberate.
+		mutual, err := promptBool("Require mutual DTLS authentication (both peers must support it)", c.DTLSMutualAuth)
+		if err != nil {
+			return err
+		}
+		if mutual != c.DTLSMutualAuth {
+			if mutual {
+				if !confirm("Switch to mutual DTLS? Upgrade both peers and import the renewed pairing before resuming traffic") {
+					return errors.New("DTLS authentication change cancelled")
+				}
+			} else {
+				text("  Legacy shared-PSK DTLS allows a credential holder to impersonate the server.", "gold")
+				if !confirm("Explicitly allow weaker legacy DTLS authentication?") {
+					return errors.New("DTLS downgrade cancelled")
+				}
+			}
+		}
+		c.DTLSMutualAuth = mutual
+		if !c.DTLSMutualAuth {
+			text("  Legacy shared-PSK DTLS allows a credential holder to impersonate the server.", "gold")
+		}
+	} else {
+		c.DTLSMutualAuth = false
+	}
 	if hasTLSCarrier(*c) {
 		var e error
 		text("  Hybrid TLS uses the standard X25519+ML-KEM-768 key exchange.", "dim")
@@ -455,6 +492,7 @@ func editServerConnection(c *Config) error {
 	}
 	var e error
 	prevHost, prevMode := c.Host, c.Mode
+	prevDTLS := hasRoute(*c, "dtls")
 	c.Host, e = promptHost("Public IP or domain", c.Host)
 	if e != nil {
 		return e
@@ -569,6 +607,9 @@ func editServerConnection(c *Config) error {
 			}
 		}
 	}
+	if !prevDTLS && hasRoute(*c, "dtls") {
+		c.DTLSMutualAuth = true
+	}
 	if e = editWireAdvanced(c); e != nil {
 		return e
 	}
@@ -588,13 +629,15 @@ func editCoreTunnel(n string) error {
 	if c.Role == "server" {
 		opt(2, "⇄", "Paired settings", "Direction, protocol, transport, ports, addresses, encryption, MTU")
 		opt(3, "◇", "Rotate pairing credentials", "Issue new secret and peer identity")
+		opt(4, "◇", "Renew TLS certificate", "Keep token and Noise key; re-import pairing on client")
+		opt(5, "◇", "Revoke and reissue client credential", "Keep server identity; old pairing stops working")
 	} else {
 		opt(2, "⇄", "Import new pairing link", "Update shared settings from server")
 	}
 	opt(0, "×", "Back", "")
 	choices := []string{"0", "1", "2"}
 	if c.Role == "server" {
-		choices = append(choices, "3")
+		choices = append(choices, "3", "4", "5")
 	}
 	v, e := choose("Select", "0", choices...)
 	if e != nil || v == "0" {
@@ -618,10 +661,14 @@ func editCoreTunnel(n string) error {
 			if e != nil {
 				return e
 			}
-			// A paired server's exported name is not necessarily our local
-			// service name. Preserve the selected local instance on re-import.
-			if c.Name != old.Name && c.Token != old.Token && c.Host != old.Host {
-				return errors.New("new pair belongs to a different peer; use Create Client instead")
+			showPairFingerprint(p)
+			if !confirm("Apply pairing after comparing fingerprint with the server over a separate trusted channel?") {
+				return nil
+			}
+			// Names and addresses are not credentials. A deliberate rotation or
+			// migration is supported, but cannot silently replace this peer.
+			if !confirmPairReplacement(old, c) {
+				return nil
 			}
 			if e = checkPairReuse(c, old.Name, names(), func(n string) (Config, error) { return loadConfig(confPath(n)) }); e != nil {
 				return e
@@ -634,24 +681,27 @@ func editCoreTunnel(n string) error {
 			c.ConnectTimeoutSec, c.KeepaliveSec = old.ConnectTimeoutSec, old.KeepaliveSec
 			c.HealthIntervalSec, c.HealthTimeoutSec = old.HealthIntervalSec, old.HealthTimeoutSec
 			c.PublishHost, c.TargetHost = old.PublishHost, old.TargetHost
+			preserveLocalClientPort(old, &c)
 			if !corePublishes(c) && old.TargetHost != "" {
-				text("  Existing backend host retained; paired port shown below.", "dim")
+				text("  Existing backend host retained.", "dim")
 			}
 		}
-	case "3":
-		if !confirm("Rotate secret and keys? Existing peer must pair again") {
+	case "4":
+		if !confirm("Renew certificate? Update the paired client before resuming TLS traffic") {
 			return nil
 		}
-		c.Token, e = randomToken()
-		if e != nil {
-			return e
-		}
 		c.CertPEM, c.KeyPEM, e = certFor(c.Host)
-		if e != nil {
-			return e
+	case "3", "5":
+		question := "Rotate secret and server keys? Existing peer must pair again"
+		if v == "5" {
+			question = "Revoke old client pairing? This selected tunnel restarts; re-import the new link on its client"
 		}
-		if c.NoisePublic != "" {
-			c.NoisePublic, c.NoisePrivate, e = noiseKeyPair()
+		if !confirm(question) {
+			return nil
+		}
+		c, e = rotatePeerCredential(old, v == "3")
+		if e == nil {
+			e = checkPairReuse(c, old.Name, names(), func(n string) (Config, error) { return loadConfig(confPath(n)) })
 		}
 	}
 	if e != nil {

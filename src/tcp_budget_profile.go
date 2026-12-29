@@ -2,7 +2,7 @@ package main
 
 // Reversible host-wide runtime profile. Unlike the daemon's read-only
 // pressure guard, this must only run from the root installer or CLI.
-// It never writes a sysctl.d file and will not persist across a reboot.
+// It never writes a sysctl.d file; optional boot rechecks are separate.
 import (
 	"encoding/json"
 	"errors"
@@ -254,18 +254,27 @@ func tcpBudgetProfileMenu() error {
 	if e == nil {
 		fmt.Printf("  Saved original: %s\n  Applied profile: %s\n", p.Before.mb(page), p.Applied.mb(page))
 		if current != p.Before && current != p.Applied {
-			return errors.New("TCP settings modified outside Mekrov; no changes made")
+			text("  TCP settings modified outside Mekrov; restore will not overwrite them.", "gold")
 		}
-		opt(1, "↶", "Restore original thresholds", "May restore the smaller kernel TCP budget")
+		opt(1, "↶", "Restore original thresholds", "May restore the smaller kernel TCP budget; disables boot profile")
+		enabled, e := showBudgetPersistence(tcpBudgetPersist)
+		if e != nil {
+			return e
+		}
 		opt(0, "×", "Back", "")
-		v, e := choose("Select", "0", "0", "1")
+		v, e := choose("Select", "0", "0", "1", "2")
 		if e != nil || v == "0" {
 			return e
+		}
+		if v == "2" {
+			return toggleBudgetPersistence(tcpBudgetSysctl, tcpBudgetState, tcpBudgetPersist, enabled, autoProfileEligible)
 		}
 		if !confirm("Restore the original host-wide TCP memory thresholds?") {
 			return nil
 		}
-		e = withBundleLock(func() error { return restoreBudgetProfile(tcpBudgetSysctl, tcpBudgetState) })
+		e = withBundleLock(func() error {
+			return restoreBudgetAndDisablePersistence(tcpBudgetSysctl, tcpBudgetState, tcpBudgetPersist)
+		})
 		if e == nil {
 			text("  Original thresholds restored.", "green")
 			pause()

@@ -1,11 +1,12 @@
 package main
 
 // Stable, explicitly requested release updates. A downloaded installer is
-// authenticated by HTTPS and the release's exact SHA-256 entry before it can
-// run. Updating disk binaries is separate from activating them in systemd.
+// authenticated by an independently trusted Ed25519 signature and the
+// release's exact SHA-256 entry before it can run. Updating disk binaries is separate from activating them in systemd.
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -36,6 +37,7 @@ const (
 	updateMarker     = ".mekrov-owned"
 	updatePrevious   = "/opt/.mekrov-previous"
 	updateOpt        = "/opt"
+	updateSigningKey = "/etc/mekrov/update-public-key"
 )
 
 var updateComponents = []string{"mekrov", "frpc", "frps", updateMarker}
@@ -87,6 +89,7 @@ type stableUpdate struct {
 	version   string
 	bundle    updateAsset
 	checksums updateAsset
+	signature updateAsset
 }
 
 func updateRedirect(req *http.Request, via []*http.Request) error {
@@ -171,7 +174,7 @@ func selectStableUpdateForArch(r updateRelease, current, arch string) (*stableUp
 	if err != nil {
 		return nil, err
 	}
-	expected := map[string]*updateAsset{bname: &s.bundle, "SHA256SUMS": &s.checksums}
+	expected := map[string]*updateAsset{bname: &s.bundle, "SHA256SUMS": &s.checksums, "SHA256SUMS.ed25519": &s.signature}
 	for _, a := range r.Assets {
 		found := expected[a.Name]
 		if found == nil {
@@ -180,6 +183,8 @@ func selectStableUpdateForArch(r updateRelease, current, arch string) (*stableUp
 		maxBytes := updateMaxBundle
 		if a.Name == "SHA256SUMS" {
 			maxBytes = updateMaxSums
+		} else if a.Name == "SHA256SUMS.ed25519" {
+			maxBytes = ed25519.SignatureSize
 		}
 		if found.Name != "" || a.State != "uploaded" || a.Size <= 0 || a.Size > maxBytes || a.URL != updateReleaseURL+r.Tag+"/"+a.Name {
 			return nil, fmt.Errorf("unexpected or duplicate release asset %s", a.Name)
@@ -228,7 +233,46 @@ func matchPublishedDigest(digest, hash string) bool {
 	return digest == "" || digest == "sha256:"+hash
 }
 
-func fetchStableBundle(ctx context.Context, hc *http.Client, s *stableUpdate, path string) error {
+// The public key is provisioned out-of-band by the operator. It must not be
+// retrieved from a release controlled by the account we are defending against.
+func readUpdateSigningKey(path string, owner uint32) (ed25519.PublicKey, error) {
+	if err := ownedUpdatePath(filepath.Dir(path), owner, true); err != nil {
+		return nil, err
+	}
+	if err := ownedUpdatePath(path, owner, false); err != nil {
+		return nil, fmt.Errorf("independent update trust key missing or unsafe: %w", err)
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	raw, err := hex.DecodeString(strings.TrimSpace(string(b)))
+	if err != nil || len(raw) != ed25519.PublicKeySize {
+		return nil, errors.New("invalid Ed25519 update public key")
+	}
+	return ed25519.PublicKey(raw), nil
+}
+
+// ReleasePublicKeyHex is the independent release-signing public key pinned at
+// build/review time, never downloaded from GitHub release metadata. A root-only
+// local override supports an explicitly managed trust rotation. A malformed
+// existing override must fail closed instead of silently reverting to the pin.
+const releasePublicKeyHex = "be5940c8682a11d77c37530fa5d164560178f1dca443a7e88e8c36b9ab82a7c2"
+
+func trustedUpdateSigningKey(path string, owner uint32, embedded string) (ed25519.PublicKey, error) {
+	if _, err := os.Lstat(path); err == nil {
+		return readUpdateSigningKey(path, owner)
+	} else if !os.IsNotExist(err) {
+		return nil, err
+	}
+	raw, err := hex.DecodeString(embedded)
+	if err != nil || len(raw) != ed25519.PublicKeySize {
+		return nil, errors.New("independent update trust key missing; provision trusted public key out of band")
+	}
+	return ed25519.PublicKey(raw), nil
+}
+
+func fetchStableBundle(ctx context.Context, hc *http.Client, s *stableUpdate, path string, trust ed25519.PublicKey) error {
 	checks, err := updateRead(ctx, hc, s.checksums.URL, "application/octet-stream", updateMaxSums)
 	if err != nil {
 		return err
@@ -236,6 +280,18 @@ func fetchStableBundle(ctx context.Context, hc *http.Client, s *stableUpdate, pa
 	checksHash := fmt.Sprintf("%x", sha256.Sum256(checks))
 	if int64(len(checks)) != s.checksums.Size || !matchPublishedDigest(s.checksums.Digest, checksHash) {
 		return errors.New("release checksum asset differs from the published metadata")
+	}
+	{
+		if len(trust) != ed25519.PublicKeySize || s.signature.Name == "" || s.signature.Size != ed25519.SignatureSize {
+			return errors.New("independent release signature or trusted public key missing")
+		}
+		sig, err := updateRead(ctx, hc, s.signature.URL, "application/octet-stream", ed25519.SignatureSize)
+		if err != nil {
+			return err
+		}
+		if len(sig) != ed25519.SignatureSize || !matchPublishedDigest(s.signature.Digest, fmt.Sprintf("%x", sha256.Sum256(sig))) || !ed25519.Verify(trust, checks, sig) {
+			return errors.New("independent release signature verification failed")
+		}
 	}
 	hash, err := exactReleaseHash(checks, s.bundle.Name)
 	if err != nil {
@@ -926,10 +982,14 @@ func getAndInstallStable() error {
 	path := filepath.Join(work, s.bundle.Name)
 	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Minute)
 	defer cancel()
-	if err := fetchStableBundle(ctx, hc, s, path); err != nil {
+	trust, err := trustedUpdateSigningKey(updateSigningKey, 0, releasePublicKeyHex)
+	if err != nil {
 		return err
 	}
-	text("  SHA-256 verified.", "green")
+	if err := fetchStableBundle(ctx, hc, s, path, trust); err != nil {
+		return err
+	}
+	text("  Independent Ed25519 signature and SHA-256 verified.", "green")
 	if err := verifyDownloadedInstaller(ctx, path, s.version); err != nil {
 		return err
 	}
@@ -963,11 +1023,15 @@ func updateMenu() error {
 		}
 		title("SOFTWARE UPDATE", "Stable releases · verified offline-compatible bundle")
 		fmt.Printf("  Installed on disk: %s\n", current)
+		showCertificateWarnings()
+		if _, e := trustedUpdateSigningKey(updateSigningKey, 0, releasePublicKeyHex); e != nil {
+			text("  Signed updates unavailable: independent trust key missing or invalid.", "gold")
+		}
 		if prior, err := bundleVersionAt(filepath.Join(updatePrevious, "mekrov")); err == nil {
 			fmt.Printf("  Saved generation: %s\n", prior)
 		}
 		rule()
-		opt(1, "↓", "Check & install stable update", "SHA-256 verified; no tunnel restart")
+		opt(1, "↓", "Check & install stable update", "Independent signature + SHA-256; no tunnel restart")
 		opt(2, "↻", "Activate selected service", "Restart just one previously running tunnel")
 		opt(3, "↶", "Restore previous bundle", "Only if no active service uses the new generation")
 		opt(4, "◇", "Kernel TCP memory profile", "Optional host-wide runtime tuning · reversible")
