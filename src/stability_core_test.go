@@ -390,8 +390,22 @@ func TestFairNativeTCPForwarding(t *testing.T) {
 	if elapsed < 350*time.Millisecond || elapsed > 5*time.Second {
 		t.Fatalf("aggregate rate shaping interval: %v", elapsed)
 	}
-	if a.Status().FairRateMbps != 8 || a.Status().Upload != 4*8*fairChunk || a.Status().Download != 4*8*fairChunk {
-		t.Fatalf("bad rate/accounting: %+v", a.Status())
+	// A client may observe the last bytes before the bridge worker wakes
+	// from its successful socket write and increments the byte counter.
+	// Wait for the four closed client flows to finish their bridge workers
+	// before comparing exact totals. The old 0.2.13 test also races this
+	// observation boundary; production accounting is unchanged.
+	var measured Stats
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		measured = a.Status()
+		if measured.Connections == 0 || time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if measured.Connections != 0 || measured.FairRateMbps != 8 || measured.Upload != 4*8*fairChunk || measured.Download != 4*8*fairChunk {
+		t.Fatalf("bad rate/accounting: %+v", measured)
 	}
 }
 

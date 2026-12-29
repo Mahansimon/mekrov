@@ -29,26 +29,28 @@ type resourceReading struct {
 	FDLimit         uint64
 	ProcessCPU      float64
 	HostCPU         float64
+	HostCPUKnown    bool
 	Known           bool
 	CPUKnown        bool
 }
 
 type capacityView struct {
-	TCP       tcpMemoryReading
-	TCPGuard  bool
-	UDP       udpMemoryReading
-	UDPGuard  bool
-	Mode      string
-	Used      int
-	Limit     int
-	Budget    int
-	Reason    string
-	MemoryMiB uint64
-	FDUsed    uint64
-	FDLimit   uint64
-	CPU       float64
-	HostCPU   float64
-	CPUKnown  bool
+	TCP          tcpMemoryReading
+	TCPGuard     bool
+	UDP          udpMemoryReading
+	UDPGuard     bool
+	Mode         string
+	Used         int
+	Limit        int
+	Budget       int
+	Reason       string
+	MemoryMiB    uint64
+	FDUsed       uint64
+	FDLimit      uint64
+	CPU          float64
+	HostCPU      float64
+	HostCPUKnown bool
+	CPUKnown     bool
 }
 
 func capacityMode(c Config) string {
@@ -133,7 +135,7 @@ func (g *adaptiveGate) Snapshot() capacityView {
 	defer g.mu.Unlock()
 	return capacityView{Mode: g.mode, Used: g.used, Limit: g.limit, Budget: g.budget, Reason: g.reason,
 		MemoryMiB: g.reading.MemoryAvailable / mib, FDUsed: g.reading.FDUsed, FDLimit: g.reading.FDLimit,
-		CPU: g.reading.ProcessCPU, HostCPU: g.reading.HostCPU, CPUKnown: g.reading.CPUKnown, TCP: g.reading.TCP, TCPGuard: g.tcpGuard, UDP: g.reading.UDP, UDPGuard: g.udpGuard}
+		CPU: g.reading.ProcessCPU, HostCPU: g.reading.HostCPU, HostCPUKnown: g.reading.HostCPUKnown, CPUKnown: g.reading.CPUKnown, TCP: g.reading.TCP, TCPGuard: g.tcpGuard, UDP: g.reading.UDP, UDPGuard: g.udpGuard}
 }
 
 // The budget is deliberately conservative. Available memory and fd headroom
@@ -491,6 +493,7 @@ func (p *resourceSampler) Read() resourceReading {
 		d := ht - p.lastHostTotal
 		idle := min(d, hi-p.lastHostIdle)
 		r.HostCPU = 100 * float64(d-idle) / float64(d)
+		r.HostCPUKnown = true
 	}
 	p.lastTime, p.lastCPU, p.lastHostTotal, p.lastHostIdle = now, cpu, ht, hi
 	return r
@@ -500,5 +503,9 @@ func (v capacityView) description() string {
 	if v.Mode == "fixed" {
 		return fmt.Sprintf("fixed %d/%d", v.Used, v.Limit)
 	}
-	return fmt.Sprintf("auto %d/%d · safe estimate %d · RAM %d MiB free · FD %d/%d · CPU %.0f%% · host CPU %.0f%%", v.Used, v.Limit, v.Budget, v.MemoryMiB, v.FDUsed, v.FDLimit, v.CPU, v.HostCPU)
+	host := "—"
+	if v.HostCPUKnown {
+		host = fmt.Sprintf("%.0f%%", v.HostCPU)
+	}
+	return fmt.Sprintf("auto %d/%d · safe estimate %d · RAM %d MiB free · FD %d/%d · CPU %.0f%% · host CPU %s", v.Used, v.Limit, v.Budget, v.MemoryMiB, v.FDUsed, v.FDLimit, v.CPU, host)
 }

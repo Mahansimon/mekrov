@@ -19,79 +19,83 @@ import (
 )
 
 type RouteState struct {
-	PeerWindowKiB *float64  `json:"peer_window_kib,omitempty"`
-	TCPPathRTTMs  *float64  `json:"tcp_path_rtt_ms,omitempty"`
-	TCPRetransPct *float64  `json:"tcp_retrans_bytes_pct,omitempty"`
-	TCPNotSentKiB *float64  `json:"tcp_notsent_kib,omitempty"`
-	Lanes         int       `json:"lanes,omitempty"`
-	LaneTarget    int       `json:"lane_target,omitempty"`
-	Transport     string    `json:"transport"`
-	Address       string    `json:"address"`
-	Online        bool      `json:"online"`
-	RTT           float64   `json:"rtt_ms"`
-	Jitter        float64   `json:"jitter_ms"`
-	Loss          float64   `json:"probe_loss_pct"`
-	Error         string    `json:"error,omitempty"`
-	Sent          uint64    `json:"sent"`
-	Failed        uint64    `json:"failed"`
-	History       []float64 `json:"history_ms,omitempty"`
-	PeerState     string    `json:"peer_state,omitempty"`
-	LastFailure   string    `json:"last_failure,omitempty"`
-	LastFailureAt string    `json:"last_failure_at,omitempty"`
+	TCPRetransRecentPct     *float64  `json:"tcp_retrans_recent_pct,omitempty"`
+	TCPRetransRecentSeconds float64   `json:"tcp_retrans_recent_seconds,omitempty"`
+	PeerWindowKiB           *float64  `json:"peer_window_kib,omitempty"`
+	TCPPathRTTMs            *float64  `json:"tcp_path_rtt_ms,omitempty"`
+	TCPRetransPct           *float64  `json:"tcp_retrans_bytes_pct,omitempty"`
+	TCPNotSentKiB           *float64  `json:"tcp_notsent_kib,omitempty"`
+	Lanes                   int       `json:"lanes,omitempty"`
+	LaneTarget              int       `json:"lane_target,omitempty"`
+	Transport               string    `json:"transport"`
+	Address                 string    `json:"address"`
+	Online                  bool      `json:"online"`
+	RTT                     float64   `json:"rtt_ms"`
+	Jitter                  float64   `json:"jitter_ms"`
+	Loss                    float64   `json:"probe_loss_pct"`
+	Error                   string    `json:"error,omitempty"`
+	Sent                    uint64    `json:"sent"`
+	Failed                  uint64    `json:"failed"`
+	History                 []float64 `json:"history_ms,omitempty"`
+	PeerState               string    `json:"peer_state,omitempty"`
+	LastFailure             string    `json:"last_failure,omitempty"`
+	LastFailureAt           string    `json:"last_failure_at,omitempty"`
 }
 type Stats struct {
-	TCPMemoryMiB         *uint64      `json:"tcp_memory_mib,omitempty"`
-	TCPPressureMiB       *uint64      `json:"tcp_pressure_mib,omitempty"`
-	TCPBudgetGuard       bool         `json:"tcp_budget_guard,omitempty"`
-	UDPMemoryMiB         *uint64      `json:"udp_memory_mib,omitempty"`
-	UDPBudgetMiB         *uint64      `json:"udp_budget_mib,omitempty"`
-	UDPBudgetGuard       bool         `json:"udp_budget_guard,omitempty"`
-	UDPHostRXErrors      *uint64      `json:"udp_host_rx_errors,omitempty"`
-	UDPHostTXErrors      *uint64      `json:"udp_host_tx_errors,omitempty"`
-	UDPHostMemErrors     *uint64      `json:"udp_host_mem_errors,omitempty"`
-	PendingOpens         int          `json:"pending_opens,omitempty"`
-	PendingOpenLimit     int          `json:"pending_open_limit,omitempty"`
-	Name                 string       `json:"name"`
-	Role                 string       `json:"role"`
-	Direction            string       `json:"direction"`
-	Mode                 string       `json:"mode"`
-	Profile              string       `json:"profile"`
-	Active               string       `json:"active"`
-	Routes               []RouteState `json:"routes"`
-	Connections          int64        `json:"connections"`
-	StreamLimit          int          `json:"stream_limit,omitempty"`
-	StreamSlotsUsed      int          `json:"stream_slots_used,omitempty"`
-	CapacityRejected     uint64       `json:"capacity_rejected,omitempty"`
-	CapacityPolicy       string       `json:"capacity_policy,omitempty"`
-	CapacityBudget       int          `json:"capacity_budget,omitempty"`
-	CapacityReason       string       `json:"capacity_reason,omitempty"`
-	CapacityMemoryMiB    uint64       `json:"capacity_memory_mib,omitempty"`
-	CapacityFDUsed       uint64       `json:"capacity_fd_used,omitempty"`
-	CapacityFDLimit      uint64       `json:"capacity_fd_limit,omitempty"`
-	CapacityCPU          float64      `json:"capacity_cpu_pct,omitempty"`
-	CapacityCPUKnown     bool         `json:"capacity_cpu_known,omitempty"`
-	FairRateMbps         int          `json:"fair_rate_mbps,omitempty"`
-	AutoPaceMbps         int          `json:"auto_pace_mbps,omitempty"`
-	AutoPaceExactMbps    float64      `json:"auto_pace_exact_mbps,omitempty"`
-	AutoPaceWaiters      int64        `json:"auto_pace_waiters,omitempty"`
-	AutoPaceTrialBase    int          `json:"auto_pace_trial_base,omitempty"`
-	AutoPacePathClear    bool         `json:"auto_pace_path_clear,omitempty"`
-	AutoPaceMeasuredMbps float64      `json:"auto_pace_measured_mbps,omitempty"`
-	RecoveryPreserved    uint64       `json:"recovery_preserved,omitempty"`
-	OpenRetryRecovered   uint64       `json:"open_retry_recovered,omitempty"`
-	Total                uint64       `json:"total_connections"`
-	Upload               uint64       `json:"upload_bytes"`
-	Download             uint64       `json:"download_bytes"`
-	Drops                uint64       `json:"udp_drops"`
-	Switches             uint64       `json:"switches"`
-	LastError            string       `json:"last_error,omitempty"`
-	Forced               string       `json:"forced,omitempty"`
-	FailoverHistory      []string     `json:"failover_history,omitempty"`
-	Uptime               int64        `json:"uptime_seconds"`
-	PeerState            string       `json:"peer_state,omitempty"`
-	LastFailure          string       `json:"last_failure,omitempty"`
-	LastFailureAt        string       `json:"last_failure_at,omitempty"`
-	LastConnectedAt      string       `json:"last_connected_at,omitempty"`
+	NativeStages         *nativeStageReadings `json:"native_tcp_stages,omitempty"`
+	TCPMemoryMiB         *uint64              `json:"tcp_memory_mib,omitempty"`
+	TCPPressureMiB       *uint64              `json:"tcp_pressure_mib,omitempty"`
+	TCPBudgetGuard       bool                 `json:"tcp_budget_guard,omitempty"`
+	UDPMemoryMiB         *uint64              `json:"udp_memory_mib,omitempty"`
+	UDPBudgetMiB         *uint64              `json:"udp_budget_mib,omitempty"`
+	UDPBudgetGuard       bool                 `json:"udp_budget_guard,omitempty"`
+	UDPHostRXErrors      *uint64              `json:"udp_host_rx_errors,omitempty"`
+	UDPHostTXErrors      *uint64              `json:"udp_host_tx_errors,omitempty"`
+	UDPHostMemErrors     *uint64              `json:"udp_host_mem_errors,omitempty"`
+	PendingOpens         int                  `json:"pending_opens,omitempty"`
+	PendingOpenLimit     int                  `json:"pending_open_limit,omitempty"`
+	Name                 string               `json:"name"`
+	Role                 string               `json:"role"`
+	Direction            string               `json:"direction"`
+	Mode                 string               `json:"mode"`
+	Profile              string               `json:"profile"`
+	Active               string               `json:"active"`
+	Routes               []RouteState         `json:"routes"`
+	Connections          int64                `json:"connections"`
+	StreamLimit          int                  `json:"stream_limit,omitempty"`
+	StreamSlotsUsed      int                  `json:"stream_slots_used,omitempty"`
+	CapacityRejected     uint64               `json:"capacity_rejected,omitempty"`
+	CapacityPolicy       string               `json:"capacity_policy,omitempty"`
+	CapacityBudget       int                  `json:"capacity_budget,omitempty"`
+	CapacityReason       string               `json:"capacity_reason,omitempty"`
+	CapacityMemoryMiB    uint64               `json:"capacity_memory_mib,omitempty"`
+	CapacityFDUsed       uint64               `json:"capacity_fd_used,omitempty"`
+	CapacityFDLimit      uint64               `json:"capacity_fd_limit,omitempty"`
+	CapacityCPU          float64              `json:"capacity_cpu_pct,omitempty"`
+	CapacityCPUKnown     bool                 `json:"capacity_cpu_known,omitempty"`
+	CapacityHostCPU      *float64             `json:"capacity_host_cpu_pct,omitempty"`
+	FairRateMbps         int                  `json:"fair_rate_mbps,omitempty"`
+	AutoPaceMbps         int                  `json:"auto_pace_mbps,omitempty"`
+	AutoPaceExactMbps    float64              `json:"auto_pace_exact_mbps,omitempty"`
+	AutoPaceWaiters      int64                `json:"auto_pace_waiters,omitempty"`
+	AutoPaceTrialBase    int                  `json:"auto_pace_trial_base,omitempty"`
+	AutoPacePathClear    bool                 `json:"auto_pace_path_clear,omitempty"`
+	AutoPaceMeasuredMbps float64              `json:"auto_pace_measured_mbps,omitempty"`
+	RecoveryPreserved    uint64               `json:"recovery_preserved,omitempty"`
+	OpenRetryRecovered   uint64               `json:"open_retry_recovered,omitempty"`
+	Total                uint64               `json:"total_connections"`
+	Upload               uint64               `json:"upload_bytes"`
+	Download             uint64               `json:"download_bytes"`
+	Drops                uint64               `json:"udp_drops"`
+	Switches             uint64               `json:"switches"`
+	LastError            string               `json:"last_error,omitempty"`
+	Forced               string               `json:"forced,omitempty"`
+	FailoverHistory      []string             `json:"failover_history,omitempty"`
+	Uptime               int64                `json:"uptime_seconds"`
+	PeerState            string               `json:"peer_state,omitempty"`
+	LastFailure          string               `json:"last_failure,omitempty"`
+	LastFailureAt        string               `json:"last_failure_at,omitempty"`
+	LastConnectedAt      string               `json:"last_connected_at,omitempty"`
 }
 type link struct {
 	lane          laneIdentity
@@ -171,55 +175,57 @@ type remoteFlow struct {
 	last atomic.Int64
 }
 type Engine struct {
-	c                                Config
-	ctx                              context.Context
-	cancel                           context.CancelFunc
-	started                          time.Time
-	mu                               sync.Mutex
-	links                            map[string]*link
-	tcpLanes                         [tcpLaneCount]*link
-	tcpGroup                         [16]byte
-	errors                           map[string]string
-	peerEvents                       map[string]peerHistory
-	lastFailure                      peerFailure
-	lastConnected                    time.Time
-	active                           string
-	forced                           string
-	history                          []string
-	acceptors                        []Acceptor
-	tcp                              net.Listener
-	udp                              *net.UDPConn
-	api                              net.Listener
-	tun                              io.ReadWriteCloser
-	tunWrite                         sync.Mutex
-	tunProxy                         *localForwarder
-	connections                      atomic.Int64
-	total, up, down, drops, switches atomic.Uint64
-	gate                             *adaptiveGate
-	fairUp, fairDown                 *fairPacer
-	autoSend                         *fairPacer
-	recoveryPreserved                atomic.Uint64
-	openRetryRecovered               atomic.Uint64
-	authSem                          chan struct{}
-	headerSem                        chan struct{}
-	pendingOpen                      chan struct{}
-	apiSem                           chan struct{}
-	benchSem                         chan struct{}
-	benchNext                        atomic.Int64
-	tunSem                           chan struct{}
-	capacityRejected                 atomic.Uint64
-	capacityLogAt                    atomic.Int64
-	flowMu                           sync.Mutex
-	flows                            map[string]*udpFlow
-	lookup                           map[udpKey]*udpFlow
-	remote                           map[udpKey]*remoteFlow
-	flowID                           atomic.Uint64
-	udpFragmentID                    atomic.Uint64
-	udpFragments                     udpReassembler
-	udpQueuedBytes                   atomic.Int64
-	wg                               sync.WaitGroup
-	closeOnce                        sync.Once
-	listenerErr                      chan error
+	c                                                          Config
+	ctx                                                        context.Context
+	cancel                                                     context.CancelFunc
+	started                                                    time.Time
+	mu                                                         sync.Mutex
+	links                                                      map[string]*link
+	tcpLanes                                                   [tcpLaneCount]*link
+	tcpGroup                                                   [16]byte
+	errors                                                     map[string]string
+	peerEvents                                                 map[string]peerHistory
+	lastFailure                                                peerFailure
+	lastConnected                                              time.Time
+	active                                                     string
+	forced                                                     string
+	history                                                    []string
+	acceptors                                                  []Acceptor
+	tcp                                                        net.Listener
+	udp                                                        *net.UDPConn
+	api                                                        net.Listener
+	tun                                                        io.ReadWriteCloser
+	tunWrite                                                   sync.Mutex
+	tunProxy                                                   *localForwarder
+	connections                                                atomic.Int64
+	total, up, down, drops, switches                           atomic.Uint64
+	gate                                                       *adaptiveGate
+	fairUp, fairDown                                           *fairPacer
+	autoSend                                                   *fairPacer
+	recoveryPreserved                                          atomic.Uint64
+	openRetryRecovered                                         atomic.Uint64
+	nativeOpen, nativeConfirm, nativeDial, nativeFirstResponse stageHistogram
+	nativeRetrans                                              nativeTCPInterval
+	authSem                                                    chan struct{}
+	headerSem                                                  chan struct{}
+	pendingOpen                                                chan struct{}
+	apiSem                                                     chan struct{}
+	benchSem                                                   chan struct{}
+	benchNext                                                  atomic.Int64
+	tunSem                                                     chan struct{}
+	capacityRejected                                           atomic.Uint64
+	capacityLogAt                                              atomic.Int64
+	flowMu                                                     sync.Mutex
+	flows                                                      map[string]*udpFlow
+	lookup                                                     map[udpKey]*udpFlow
+	remote                                                     map[udpKey]*remoteFlow
+	flowID                                                     atomic.Uint64
+	udpFragmentID                                              atomic.Uint64
+	udpFragments                                               udpReassembler
+	udpQueuedBytes                                             atomic.Int64
+	wg                                                         sync.WaitGroup
+	closeOnce                                                  sync.Once
+	listenerErr                                                chan error
 }
 
 func NewEngine(c Config) (*Engine, error) {
@@ -329,6 +335,12 @@ func (e *Engine) Start() error {
 		e.startTask(func() { e.capacityLoop(sampler) })
 	}
 	e.startTask(e.expireFlows)
+	for _, ep := range e.c.Endpoints {
+		if ep.Transport == "mekrov-tcp" {
+			e.startTask(e.nativeTCPMetricsLoop)
+			break
+		}
+	}
 	if e.autoSend != nil {
 		e.startTask(e.latencyPacingLoop)
 	}
@@ -975,6 +987,7 @@ func (e *Engine) openTCPPeer(base *link) (Stream, *link, error) {
 			}
 		}
 		ctx, cancel := context.WithDeadline(e.ctx, deadline)
+		start := nativeStageStart(l)
 		s, err := l.s.Open(ctx)
 		if err == nil && l.lane.Multi {
 			// Yamux Open returns after the SYN is written, not after its ACK.
@@ -994,6 +1007,7 @@ func (e *Engine) openTCPPeer(base *link) (Stream, *link, error) {
 				}
 			}
 		}
+		e.nativeOpen.finish(start, err == nil)
 		cancel()
 		if l.lane.Multi {
 			l.openings.Add(-1)
@@ -1159,11 +1173,15 @@ func (e *Engine) tcpLoop() {
 					}
 				}()
 				s.SetDeadline(time.Now().Add(8 * time.Second))
+				confirmStart := nativeStageStart(l)
 				if writeAll(s, []byte{opTCP}) != nil {
+					e.nativeConfirm.finish(confirmStart, false)
 					return
 				}
 				var ack [1]byte
-				if _, err = io.ReadFull(s, ack[:]); err != nil || ack[0] != 1 {
+				_, err = io.ReadFull(s, ack[:])
+				e.nativeConfirm.finish(confirmStart, err == nil && ack[0] == 1)
+				if err != nil || ack[0] != 1 {
 					if e.ctx.Err() == nil {
 						if err != nil {
 							e.recordError("forwarding", "Peer did not confirm backend connection: "+err.Error())
@@ -1233,8 +1251,9 @@ func (e *Engine) bridgeWithIdle(a io.ReadWriteCloser, b io.ReadWriteCloser, loca
 			l.lastInbound.Store(time.Since(e.started).Nanoseconds() + 1)
 		}
 	}
-	up := bridgeDirection{count: &e.up, pacer: e.fairUp}
-	down := bridgeDirection{count: &e.down, pacer: e.fairDown}
+	reuse := l != nil && l.ep.Transport == "mekrov-tcp"
+	up := bridgeDirection{count: &e.up, pacer: e.fairUp, reuseNativeBuffer: reuse}
+	down := bridgeDirection{count: &e.down, pacer: e.fairDown, reuseNativeBuffer: reuse}
 	if localInitiator {
 		if l != nil && l.lane.Multi && e.autoSend != nil {
 			up.pacer = e.autoSend
@@ -1246,6 +1265,11 @@ func (e *Engine) bridgeWithIdle(a io.ReadWriteCloser, b io.ReadWriteCloser, loca
 			down.pacer = e.autoSend
 		}
 		up.noteInbound = noteInbound
+		if reuse {
+			f := &firstBackendByte{histogram: &e.nativeFirstResponse}
+			up.firstWrite = f.write
+			down.firstRead = f.read
+		}
 		runBridge(e.ctx, a, b, down, up, halfIdle)
 	}
 }
@@ -1253,10 +1277,48 @@ func (e *Engine) bridgeWithIdle(a io.ReadWriteCloser, b io.ReadWriteCloser, loca
 // A data direction is optional: the TUN forwarding proxy uses this same
 // lifecycle without double-counting forwarded payload in native statistics.
 type bridgeDirection struct {
-	count       *atomic.Uint64
-	pacer       *fairPacer
-	noteInbound func()
+	count                 *atomic.Uint64
+	pacer                 *fairPacer
+	noteInbound           func()
+	reuseNativeBuffer     bool
+	firstWrite, firstRead func()
 }
+
+// Keep only a small bounded cache of native bridge buffers. A wave of
+// thousands of closed flows must not leave one cached allocation per flow.
+// Clear buffers on release so retained memory contains no previous payload.
+const nativeBridgeCacheEntries = 128
+
+type nativeBridgeBufferCache struct {
+	size int
+	idle chan *[]byte
+}
+
+func newNativeBridgeBufferCache(size, entries int) *nativeBridgeBufferCache {
+	return &nativeBridgeBufferCache{size: size, idle: make(chan *[]byte, entries)}
+}
+func (c *nativeBridgeBufferCache) get() *[]byte {
+	select {
+	case b := <-c.idle:
+		return b
+	default:
+		b := make([]byte, c.size)
+		return &b
+	}
+}
+func (c *nativeBridgeBufferCache) put(bp *[]byte) {
+	if bp == nil || len(*bp) != c.size || cap(*bp) != c.size {
+		return
+	}
+	clear(*bp)
+	select {
+	case c.idle <- bp:
+	default:
+	}
+}
+
+var nativeBridgeShortPool = newNativeBridgeBufferCache(fairChunk, nativeBridgeCacheEntries)
+var nativeBridgeLargePool = newNativeBridgeBufferCache(2*muxFramePayload, nativeBridgeCacheEntries)
 
 func runBridge(parent context.Context, a, b io.ReadWriteCloser, aToB, bToA bridgeDirection, halfIdle time.Duration) {
 	ctx, cancel := context.WithCancel(parent)
@@ -1270,10 +1332,25 @@ func runBridge(parent context.Context, a, b io.ReadWriteCloser, aToB, bToA bridg
 		if direction.pacer != nil {
 			bufSize = fairChunk
 		}
-		buf := make([]byte, bufSize)
+		var buf []byte
+		if direction.reuseNativeBuffer {
+			pool := nativeBridgeLargePool
+			if direction.pacer != nil {
+				pool = nativeBridgeShortPool
+			}
+			bp := pool.get()
+			buf = *bp
+			defer pool.put(bp)
+		} else {
+			buf = make([]byte, bufSize)
+		}
 		for {
 			n, err := src.Read(buf)
 			if n > 0 {
+				if direction.firstRead != nil {
+					direction.firstRead()
+					direction.firstRead = nil
+				}
 				if direction.noteInbound != nil {
 					direction.noteInbound()
 				}
@@ -1281,6 +1358,10 @@ func runBridge(parent context.Context, a, b io.ReadWriteCloser, aToB, bToA bridg
 				if x := direction.pacer.wait(ctx, n); x != nil {
 					results <- x
 					return
+				}
+				if direction.firstWrite != nil {
+					direction.firstWrite()
+					direction.firstWrite = nil
 				}
 				if x := writeAll(dst, buf[:n]); x != nil {
 					results <- x
@@ -1433,7 +1514,9 @@ func (e *Engine) handleStream(s Stream, op byte, l *link) {
 			writeAll(s, []byte{0})
 			return
 		}
+		dialStart := nativeStageStart(l)
 		c, err := dialManagedBackend(e.ctx, addrFor(e.c.TargetHost, e.c.TargetPort), l != nil && l.ep.Transport == "mekrov-tcp")
+		e.nativeDial.finish(dialStart, err == nil)
 		if err != nil {
 			if e.ctx.Err() == nil {
 				e.recordError("backend", "Local target TCP connection failed: "+err.Error())
@@ -1994,6 +2077,9 @@ func (e *Engine) Status() Stats {
 	s.CapacityFDLimit = v.FDLimit
 	s.CapacityCPU = v.CPU
 	s.CapacityCPUKnown = v.CPUKnown
+	if v.HostCPUKnown {
+		s.CapacityHostCPU = pointer(v.HostCPU)
+	}
 	if v.TCP.Known {
 		used, pressure := v.TCP.megabytes()
 		s.TCPMemoryMiB = &used
@@ -2027,6 +2113,11 @@ func (e *Engine) Status() Stats {
 	}
 	s.RecoveryPreserved = e.recoveryPreserved.Load()
 	s.OpenRetryRecovered = e.openRetryRecovered.Load()
+	now := time.Now()
+	stages := nativeStageReadings{Open: e.nativeOpen.read(now), Confirm: e.nativeConfirm.read(now), Dial: e.nativeDial.read(now), FirstResponse: e.nativeFirstResponse.read(now)}
+	if stages.Open != nil || stages.Confirm != nil || stages.Dial != nil || stages.FirstResponse != nil {
+		s.NativeStages = &stages
+	}
 	s.Forced = e.forced
 	s.FailoverHistory = append([]string(nil), e.history...)
 	s.PeerState = peerState(active != "", !e.lastConnected.IsZero())
@@ -2080,6 +2171,9 @@ func (e *Engine) Status() Stats {
 				}
 			}
 			addTCPPathMetrics(&r, paths)
+			if ep.Transport == "mekrov-tcp" && r.Online {
+				r.TCPRetransRecentPct, r.TCPRetransRecentSeconds = e.nativeRetrans.read(now)
+			}
 		}
 		r.PeerState = peerState(r.Online, h.connected)
 		r.LastFailure = h.failure.message
