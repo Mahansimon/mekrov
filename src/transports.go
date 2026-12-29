@@ -90,10 +90,22 @@ func wrapYam(conn net.Conn, server bool, configs ...Config) (Session, error) {
 	}
 	var s *yamux.Session
 	var e error
+	cfg := yamConfig(c)
+	// Scope native optimizations to Mekrov TCP, including its supported
+	// legacy record carrier, not Noise over web transports.
+	nativeTCP := false
+	switch carrier := conn.(type) {
+	case *noiseRecord:
+		_, nativeTCP = carrier.Conn.(*net.TCPConn)
+	case *recordConn:
+		nativeTCP = true
+	}
+	cfg.ReserveFrameHeadroom = nativeTCP
+	cfg.ReleaseClosedSessionResources = nativeTCP
 	if server {
-		s, e = yamux.Server(conn, yamConfig(c))
+		s, e = yamux.Server(conn, cfg)
 	} else {
-		s, e = yamux.Client(conn, yamConfig(c))
+		s, e = yamux.Client(conn, cfg)
 	}
 	if e != nil {
 		conn.Close()

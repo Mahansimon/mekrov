@@ -9,5 +9,8 @@ The original yamux wire protocol is unchanged. The local patches include:
   timeout and balanced inflight accounting. The upstream default remains
   session-wide open timeout unless isolation is explicitly enabled.
 - Combined header/payload writes with the same wire format.
+- Native TCP only: reserve bounded receive-frame buffer headroom to avoid
+  speculative allocation growth, and detach closed session bookkeeping/stop
+  close timers while preserving readable data on retained streams.
 Mekrov manages half-close inactivity and resets failed flows. See the upstream
 and Mekrov-specific regression and congestion tests.

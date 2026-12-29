@@ -317,3 +317,28 @@ stream establishment RTT under the simulated 300 ms round trip. Full engine
 race regression with FRP, Go vet, ARM64 targeted and mixed-architecture
 forwarding tests passed.
 The mux race-enabled short regression suite passed (the separate very-large transfer stress test was not rerun); acknowledgement-specific race tests passed ten repetitions.
+
+## 0.2.10 native TCP buffer and closed-session reclamation
+
+The native-only changes preserve the existing wire format, keys, settings and
+carrier configuration. This controlled local comparison measured 3,600
+connections transferring 117,878,400 verified bytes: cumulative allocation
+fell from about 832 MiB to 522 MiB and Go GC cycles from 25 to 15. This is not a
+claim of 37% lower live RSS or 37% greater WAN throughput. After carrier
+shutdown the new native cleanup releases retired stream map/accept references
+and close timers; already-held streams retain their readable buffered bytes.
+
+The 2,600-session, 90-bulk-flow local collapse/recovery fixture (two Go worker
+threads, GOMEMLIMIT=1700MiB, 35→11→35 Mbps, no forced ordered stall) verified
+123,469,824 bulk bytes, 55 short requests, zero transfer errors and no full
+carrier-group reconnect. Baseline 0.2.9 under the same test had one short
+request timeout. Real paths can still have delay spikes or outages.
+
+Reproduce targeted checks:
+
+```bash
+cd src
+go test -race -v -run 'TestNativeFullFrameChurnAB|TestNativeCarrierShutdownReclaimsAllMuxStreams|TestParallelTCPFailureIsolation|TestPeakChurnReclaimsSlots'
+(cd third_party/yamux && go test -race -short ./...)
+GOMAXPROCS=2 GOMEMLIMIT=1700MiB MEKROV_WAN_TEST=1 MEKROV_WAN_SLOTS=2600 MEKROV_WAN_SECONDS=60 MEKROV_WAN_RATE_DROP=1 MEKROV_WAN_RATE_RECOVER=1 MEKROV_WAN_NO_STALL=1 MEKROV_WAN_ASSERT=1 go test -run TestWANPeakPressure -v -timeout 180s
+```

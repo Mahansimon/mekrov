@@ -21,6 +21,12 @@ type Config struct {
 	// MaxFramePayload bounds individual data writes for fair scheduling.
 	// Zero preserves the upstream window-based behavior.
 	MaxFramePayload uint32
+	// ReserveFrameHeadroom avoids speculative growth on a large initial data frame.
+	// Enabled for native Mekrov TCP; the wire format and flow credit are unchanged.
+	ReserveFrameHeadroom bool
+	// ReleaseClosedSessionResources drops retired stream references and stops
+	// close timers at shutdown. Enabled locally for native Mekrov TCP.
+	ReleaseClosedSessionResources bool
 	// IsolateStreamOpenTimeout resets the timed-out stream only rather than
 	// dropping the carrier and unrelated existing streams.
 	IsolateStreamOpenTimeout bool

@@ -14,18 +14,18 @@ Linux x86_64 (amd64) or aarch64 (ARM64) · systemd. Check your server with `unam
 
 **Online · x86_64**
 ```bash
-curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https://github.com/Mahansimon/mekrov/releases/download/v0.2.9/Mekrov-0.2.9.sh -o mekrov.sh && echo '319e57d9acf7d8d9d6c6270aeb715b5abded862a8b6eb4d5a0218e21c62d364c  mekrov.sh' | sha256sum -c - && sudo bash mekrov.sh
+curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https://github.com/Mahansimon/mekrov/releases/download/v0.2.10/Mekrov-0.2.10.sh -o mekrov.sh && echo 'd99658be917d552aa5d78ad35481f3e2fe91a2f2c793da66a7237ac88f2d3c24  mekrov.sh' | sha256sum -c - && sudo bash mekrov.sh
 ```
 
 **Online · ARM64**
 ```bash
-curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https://github.com/Mahansimon/mekrov/releases/download/v0.2.9/Mekrov-0.2.9-arm64.sh -o mekrov.sh && echo '15f33daa4a4cf160528ceb09d7876fb6884df6d3b960aef19dcfcd06ec7bc0e7  mekrov.sh' | sha256sum -c - && sudo bash mekrov.sh
+curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https://github.com/Mahansimon/mekrov/releases/download/v0.2.10/Mekrov-0.2.10-arm64.sh -o mekrov.sh && echo '326303b54b08905138970f04b33c3c385425eefcdfea72c2e272592844c3bb0a  mekrov.sh' | sha256sum -c - && sudo bash mekrov.sh
 ```
 
 **Offline:** download one matching file, transfer it to the server and run:
 
-- x86_64: [Mekrov-0.2.9.sh](https://github.com/Mahansimon/mekrov/releases/download/v0.2.9/Mekrov-0.2.9.sh) — `sudo bash Mekrov-0.2.9.sh`
-- ARM64: [Mekrov-0.2.9-arm64.sh](https://github.com/Mahansimon/mekrov/releases/download/v0.2.9/Mekrov-0.2.9-arm64.sh) — `sudo bash Mekrov-0.2.9-arm64.sh`
+- x86_64: [Mekrov-0.2.10.sh](https://github.com/Mahansimon/mekrov/releases/download/v0.2.10/Mekrov-0.2.10.sh) — `sudo bash Mekrov-0.2.10.sh`
+- ARM64: [Mekrov-0.2.10-arm64.sh](https://github.com/Mahansimon/mekrov/releases/download/v0.2.10/Mekrov-0.2.10-arm64.sh) — `sudo bash Mekrov-0.2.10-arm64.sh`
 
 All components are bundled; installation requires no network download on a Linux host with the standard system utilities and systemd. 32-bit ARM is not supported.
 

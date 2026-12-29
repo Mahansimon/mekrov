@@ -205,6 +205,14 @@ GET_ID:
 	// Register the stream
 	stream := newStream(s, id, streamInit)
 	s.streamLock.Lock()
+	// A native carrier may have shut down after acquiring SYN credit.
+	// Never register a stream in bookkeeping detached by Close.
+	if s.config.ReleaseClosedSessionResources && s.IsClosed() {
+		s.streamLock.Unlock()
+		<-s.synCh
+		stream.writeCancel()
+		return nil, ErrSessionShutdown
+	}
 	s.streams[id] = stream
 	s.inflight[id] = struct{}{}
 	s.streamLock.Unlock()
@@ -269,6 +277,9 @@ func (s *Session) Accept() (net.Conn, error) {
 func (s *Session) AcceptStream() (*Stream, error) {
 	select {
 	case stream := <-s.acceptCh:
+		if s.config.ReleaseClosedSessionResources && s.IsClosed() {
+			return nil, s.shutdownErr
+		}
 		if err := stream.sendWindowUpdate(); err != nil {
 			return nil, err
 		}
@@ -286,6 +297,9 @@ func (s *Session) AcceptStreamWithContext(ctx context.Context) (*Stream, error) 
 		case <-ctx.Done():
 			return nil, ctx.Err()
 		case stream := <-s.acceptCh:
+			if s.config.ReleaseClosedSessionResources && s.IsClosed() {
+				return nil, s.shutdownErr
+			}
 			ackCtx := ctx
 			cancel := func() {}
 			if s.config.IsolateStreamOpenTimeout && s.config.StreamOpenTimeout > 0 {
@@ -353,9 +367,26 @@ func (s *Session) Close() error {
 	for _, stream := range s.streams {
 		streams = append(streams, stream)
 	}
+	if s.config.ReleaseClosedSessionResources {
+		// The receive loop has exited and concurrent opens are barred by
+		// the shutdown check under streamLock. Keeping a single stream
+		// alive to read buffered data must not pin all its retired siblings.
+		s.streams = nil
+		s.inflight = nil
+	}
 	s.streamLock.Unlock()
 	for _, stream := range streams {
 		stream.forceClose()
+	}
+	if s.config.ReleaseClosedSessionResources {
+		// No new inbound stream can be queued after recvDoneCh closes.
+		// Leave the channel open so concurrent Accept selects never receive nil.
+		for len(s.acceptCh) > 0 {
+			select {
+			case <-s.acceptCh:
+			default:
+			}
+		}
 	}
 	<-s.sendDoneCh
 	return nil

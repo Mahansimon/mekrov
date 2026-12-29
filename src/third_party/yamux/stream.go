@@ -521,6 +521,12 @@ func (s *Stream) forceClose() {
 	s.stateLock.Lock()
 	s.state = streamClosed
 	s.writeCancel()
+	if s.session.config.ReleaseClosedSessionResources && s.closeTimer != nil {
+		// The carrier (or close timeout itself) already retired this
+		// stream. Do not retain it until another close callback fires.
+		s.closeTimer.Stop()
+		s.closeTimer = nil
+	}
 	s.stateLock.Unlock()
 	s.notifyWaiting()
 }
@@ -545,6 +551,9 @@ func (s *Stream) processFlags(flags uint16) error {
 			if s.closeTimer != nil {
 				// Stop our close timeout timer since we gracefully closed
 				s.closeTimer.Stop()
+				if s.session.config.ReleaseClosedSessionResources {
+					s.closeTimer = nil
+				}
 			}
 
 			s.session.closeStream(s.id)
@@ -629,9 +638,19 @@ func (s *Stream) readData(hdr header, flags uint16, conn io.Reader) error {
 	}
 
 	if s.recvBuf == nil {
-		// Allocate the receive buffer just-in-time to fit the full data frame.
-		// This way we can read in the whole packet without further allocations.
-		s.recvBuf = bytes.NewBuffer(make([]byte, 0, length))
+		// bytes.Buffer.ReadFrom reserves MinRead bytes even if the limited
+		// reader has reached EOF. For native full-frame traffic, reserve
+		// that small headroom once to avoid doubling the first buffer.
+		capacity := int(length)
+		if s.session.config.ReserveFrameHeadroom && length >= 4096 {
+			capacity += bytes.MinRead
+		}
+		s.recvBuf = bytes.NewBuffer(make([]byte, 0, capacity))
+	}
+	if s.session.config.ReserveFrameHeadroom && length >= 4096 {
+		// The operation header can have initialized a smaller buffer. Reserve
+		// just enough for this large frame plus ReadFrom's EOF scratch space.
+		s.recvBuf.Grow(int(length) + bytes.MinRead)
 	}
 	copiedLength, err := io.Copy(s.recvBuf, conn)
 	if err != nil {
