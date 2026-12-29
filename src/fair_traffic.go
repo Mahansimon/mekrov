@@ -43,8 +43,18 @@ func (p *fairPacer) exactMbps() float64       { return float64(p.bytesPerSecond.
 const fairChunk = muxFramePayload
 
 func (p *fairPacer) wait(ctx context.Context, n int) error {
+	_, err := p.waitInterruptible(ctx, n, nil, time.Time{})
+	return err
+}
+func (p *fairPacer) waitInterruptible(ctx context.Context, n int, interrupt <-chan struct{}, deadline time.Time) (bool, error) {
+	var deadlineC <-chan time.Time
+	if !deadline.IsZero() {
+		t := time.NewTimer(time.Until(deadline))
+		defer t.Stop()
+		deadlineC = t.C
+	}
 	if p == nil || n <= 0 || p.bytesPerSecond.Load() == 0 {
-		return ctx.Err()
+		return ctx.Err() == nil, ctx.Err()
 	}
 	// A single candidate per class competes for the SAME rate clock. A short
 	// request never queues behind hundreds of waiting bulk writers, and a
@@ -59,23 +69,31 @@ func (p *fairPacer) wait(ctx context.Context, n int) error {
 	select {
 	case class <- struct{}{}:
 	case <-ctx.Done():
-		return ctx.Err()
+		return false, ctx.Err()
+	case <-interrupt:
+		return false, nil
+	case <-deadlineC:
+		return false, nil
 	}
 	defer func() { <-class }()
 	// Get a turn without holding application writes or reads behind a blocked socket.
 	select {
 	case p.turn <- struct{}{}:
 	case <-ctx.Done():
-		return ctx.Err()
+		return false, ctx.Err()
+	case <-interrupt:
+		return false, nil
+	case <-deadlineC:
+		return false, nil
 	}
 	defer func() { <-p.turn }()
 	if err := ctx.Err(); err != nil {
-		return err
+		return false, err
 	}
 	rate := p.bytesPerSecond.Load()
 	if rate <= 0 {
 		p.next = time.Time{}
-		return nil
+		return true, nil
 	}
 	now := time.Now()
 	// Bound idle-time burst to four chunks. This also lets high-rate pacing
@@ -93,9 +111,13 @@ func (p *fairPacer) wait(ctx context.Context, n int) error {
 		select {
 		case <-timer.C:
 		case <-ctx.Done():
-			return ctx.Err()
+			return false, ctx.Err()
+		case <-interrupt:
+			return false, nil
+		case <-deadlineC:
+			return false, nil
 		}
 	}
 	p.next = target
-	return nil
+	return true, nil
 }

@@ -114,10 +114,18 @@ func wrapYam(conn net.Conn, server bool, configs ...Config) (Session, error) {
 	return &yamSession{Session: s, conn: conn, done: make(chan struct{})}, nil
 }
 func (y *yamSession) Open(ctx context.Context) (Stream, error) {
-	return y.Session.OpenStreamWithContext(ctx)
+	st, err := y.Session.OpenStreamWithContext(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return st, nil
 }
 func (y *yamSession) Accept(ctx context.Context) (Stream, error) {
-	return y.Session.AcceptStreamWithContext(ctx)
+	st, err := y.Session.AcceptStreamWithContext(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return st, nil
 }
 func (y *yamSession) Close() error {
 	var e error

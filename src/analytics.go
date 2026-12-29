@@ -34,6 +34,7 @@ const (
 )
 
 type analyticsPoint struct {
+	NativeResume            *resumeReadings      `json:"-"`
 	NativeStages            *nativeStageReadings `json:"-"`
 	HostCPU                 *float64             `json:"-"`
 	TCPRetransRecentPct     *float64             `json:"-"`
@@ -146,6 +147,7 @@ func analyticsFromStats(s Stats, at time.Time) analyticsPoint {
 	p.UDPHostRXErrors, p.UDPHostTXErrors, p.UDPHostMemErrors = s.UDPHostRXErrors, s.UDPHostTXErrors, s.UDPHostMemErrors
 	p.OpenRetryRecovered = s.OpenRetryRecovered
 	p.NativeStages = s.NativeStages
+	p.NativeResume = s.NativeResume
 	if s.CapacityHostCPU != nil && validMetric(*s.CapacityHostCPU) {
 		p.HostCPU = s.CapacityHostCPU
 	}
@@ -559,6 +561,20 @@ func analyticsLiveRender(name string, pts []analyticsPoint) {
 	}
 	if p.PeerWindowKiB != nil {
 		fmt.Println("  Min peer receive window: " + analyticsFmt(p.PeerWindowKiB, "KiB"))
+	}
+	if p.NativeResume != nil {
+		r := p.NativeResume
+		if r.Supported {
+			fmt.Printf("  Native resume (%s): %d/%d lanes negotiated · recovered attachments %d · safe classic fallback %d\n", r.Policy, r.NegotiatedLanes, r.OnlineLanes, r.AcceptedRecoveryAttachments, r.SafeClassicFallbacks)
+			if r.NegotiatedLanes > 0 {
+				fmt.Printf("  Resume flight: %.0f/%.0f KiB bulk · %.0f/%.0f KiB short · waiters %d\n", float64(r.LaneBulkFlightBytes)/1024, float64(r.LaneBulkTargetBytes)/1024, float64(r.LaneShortFlightBytes)/1024, float64(r.LaneShortReserveBytes)/1024, r.LaneCreditWaiters)
+			}
+			if r.LaneCreditFaults > 0 {
+				fmt.Printf("  Resume credit accounting faults: %d\n", r.LaneCreditFaults)
+			}
+		} else {
+			fmt.Printf("  Native resume (%s): not available on this tunnel\n", r.Policy)
+		}
 	}
 	if p.LaneTarget > 0 {
 		fmt.Printf("  TCP carriers: %d/%d online\n", p.Lanes, p.LaneTarget)

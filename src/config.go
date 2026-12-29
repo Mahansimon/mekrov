@@ -39,6 +39,7 @@ type Endpoint struct {
 	Address   string `json:"address"`
 }
 type Config struct {
+	ResumeTCP         *bool      `json:"resumeTCP,omitempty"`
 	Name              string     `json:"name"`
 	Role              string     `json:"role"`
 	Direction         string     `json:"direction"`
@@ -77,6 +78,7 @@ type Config struct {
 	TunnelMTU         int        `json:"tunMTU,omitempty"`
 }
 type Pair struct {
+	ResumeTCP      *bool      `json:"resumeTCP,omitempty"`
 	V              int        `json:"v"`
 	Name           string     `json:"name"`
 	Direction      string     `json:"direction"`
@@ -470,7 +472,7 @@ func parsePair(link string) (Config, error) {
 	if ip, e := netip.ParseAddr(p.Host); e == nil && ip.Is6() {
 		bind = "::"
 	}
-	c := Config{Name: p.Name, Role: "client", Direction: p.Direction, Mode: p.Mode, Profile: p.Profile, Host: p.Host, Endpoints: p.Endpoints, ListenHost: bind, ServicePort: p.ServicePort, TargetHost: "127.0.0.1", TargetPort: p.TargetPort, Token: p.Token, CertPEM: p.CertPEM, MaxStreams: defaultMaxStreams, PrivacyPadding: p.PrivacyPadding, NoisePublic: p.NoisePublic, NoiseCipher: p.NoiseCipher, NoiseOverWeb: p.NoiseOverWeb, TLSHybridOnly: p.TLSHybridOnly, DTLSMutualAuth: p.DTLSMutualAuth, TUNForward: p.TUNForward, TUNRelayPort: p.TUNRelayPort, TunnelMTU: p.TunnelMTU}
+	c := Config{ResumeTCP: p.ResumeTCP, Name: p.Name, Role: "client", Direction: p.Direction, Mode: p.Mode, Profile: p.Profile, Host: p.Host, Endpoints: p.Endpoints, ListenHost: bind, ServicePort: p.ServicePort, TargetHost: "127.0.0.1", TargetPort: p.TargetPort, Token: p.Token, CertPEM: p.CertPEM, MaxStreams: defaultMaxStreams, PrivacyPadding: p.PrivacyPadding, NoisePublic: p.NoisePublic, NoiseCipher: p.NoiseCipher, NoiseOverWeb: p.NoiseOverWeb, TLSHybridOnly: p.TLSHybridOnly, DTLSMutualAuth: p.DTLSMutualAuth, TUNForward: p.TUNForward, TUNRelayPort: p.TUNRelayPort, TunnelMTU: p.TunnelMTU}
 	if c.Mode == "tun" {
 		c.Overlay4, c.Peer4, c.Overlay6, c.Peer6 = p.Peer4, p.Overlay4, p.Peer6, p.Overlay6
 	}

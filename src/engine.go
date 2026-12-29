@@ -42,6 +42,7 @@ type RouteState struct {
 	LastFailureAt           string    `json:"last_failure_at,omitempty"`
 }
 type Stats struct {
+	NativeResume         *resumeReadings      `json:"native_tcp_resume,omitempty"`
 	NativeStages         *nativeStageReadings `json:"native_tcp_stages,omitempty"`
 	TCPMemoryMiB         *uint64              `json:"tcp_memory_mib,omitempty"`
 	TCPPressureMiB       *uint64              `json:"tcp_pressure_mib,omitempty"`
@@ -98,6 +99,8 @@ type Stats struct {
 	LastConnectedAt      string               `json:"last_connected_at,omitempty"`
 }
 type link struct {
+	resumeScope   [32]byte          // guarded by Engine.resume.mu
+	resumeCredit  *resumeLaneCredit // guarded by Engine.resume.mu
 	lane          laneIdentity
 	openings      atomic.Int64
 	peerWindow    atomic.Uint32
@@ -175,6 +178,8 @@ type remoteFlow struct {
 	last atomic.Int64
 }
 type Engine struct {
+	resumeFallback, resumeRecovered                            atomic.Uint64
+	resume                                                     *resumeEngine
 	c                                                          Config
 	ctx                                                        context.Context
 	cancel                                                     context.CancelFunc
@@ -239,6 +244,9 @@ func NewEngine(c Config) (*Engine, error) {
 	}
 	if c.FairRateMbps == 0 && c.Mode == "tcp" && c.MaxStreams >= 128 {
 		engine.autoSend = newAutoFairPacer()
+	}
+	if (c.ResumeTCP == nil || *c.ResumeTCP) && c.Mode == "tcp" && hasRoute(c, "mekrov-tcp") && c.MaxStreams >= 128 {
+		engine.initResume()
 	}
 	return engine, nil
 }
@@ -399,6 +407,9 @@ func (e *Engine) Close() {
 		e.mu.Unlock()
 		for session := range sessions {
 			session.Close()
+		}
+		if e.resume != nil {
+			e.resume.close()
 		}
 		e.flowMu.Lock()
 		for k, f := range e.flows {
@@ -629,6 +640,10 @@ func (e *Engine) serveLinkLane(ep Endpoint, s Session, id laneIdentity) {
 	if _, ok := s.(*dtlsSession); !ok {
 		wg.Add(1)
 		go func() { defer wg.Done(); e.streamLoop(ctx, l) }()
+		if e.resume != nil && e.listenerSide() && l.lane.Multi && l.ep.Transport == "mekrov-tcp" {
+			wg.Add(1)
+			go func() { defer wg.Done(); e.resumeProbe(ctx, l) }()
+		}
 	}
 	select {
 	case <-e.ctx.Done():
@@ -1172,6 +1187,12 @@ func (e *Engine) tcpLoop() {
 						s.Close()
 					}
 				}()
+				if state := e.resumeForLink(l); state != nil {
+					handled := e.resumeOutgoing(state, c, l, s, func() { releasePending(); pending = false; established = true })
+					if handled {
+						return
+					}
+				}
 				s.SetDeadline(time.Now().Add(8 * time.Second))
 				confirmStart := nativeStageStart(l)
 				if writeAll(s, []byte{opTCP}) != nil {
@@ -1452,6 +1473,20 @@ func (e *Engine) dispatchStream(s Stream, l *link) {
 	_, err := io.ReadFull(s, h[:])
 	if err != nil {
 		<-e.headerSem
+		return
+	}
+	if h[0] == opResumeCapability || h[0] == opResumeOpen || h[0] == opResumeAttach {
+		pending := true
+		release := func() {
+			if pending {
+				<-e.headerSem
+				pending = false
+			}
+		}
+		defer release()
+		if e.resume != nil {
+			e.resumeDispatch(s, l, h[0], release)
+		}
 		return
 	}
 	if h[0] == opPing {
@@ -2113,6 +2148,7 @@ func (e *Engine) Status() Stats {
 	}
 	s.RecoveryPreserved = e.recoveryPreserved.Load()
 	s.OpenRetryRecovered = e.openRetryRecovered.Load()
+	s.NativeResume = e.resumeReadingsLocked()
 	now := time.Now()
 	stages := nativeStageReadings{Open: e.nativeOpen.read(now), Confirm: e.nativeConfirm.read(now), Dial: e.nativeDial.read(now), FirstResponse: e.nativeFirstResponse.read(now)}
 	if stages.Open != nil || stages.Confirm != nil || stages.Dial != nil || stages.FirstResponse != nil {

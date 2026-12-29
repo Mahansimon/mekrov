@@ -364,7 +364,8 @@ func (e *Engine) latencyPacingLoop() {
 			if lanes > 0 && ackSamples == lanes {
 				delivered = float64(acked) * 8 / 1e6 / elapsed
 			}
-			backlogged := notsent > 16*1024 || e.autoSend.waiters.Load() > 0
+			sendDemand := e.autoSend.waiters.Load() > 0 || e.resumeCreditWaiting(current)
+			backlogged := notsent > 16*1024 || sendDemand
 			demand := backlogged || (appRate > 2 && (controller.capMbps == 0 || delivered >= float64(controller.capMbps)*0.65))
 			// Complete independent ACK samples and actual queue evidence may
 			// justify immediate drainage even when a cap is already active.
@@ -380,7 +381,7 @@ func (e *Engine) latencyPacingLoop() {
 			// The recovery probe needs complete independent TCP samples, actual
 			// send-clock demand, a small kernel queue and healthy resources.
 			budget := e.gate.Snapshot()
-			pathClear := lanes > 0 && ackSamples == lanes && clearPaths >= max(1, lanes-1) && failed <= max(0, lanes-3) && pendingSlow <= max(0, lanes-3) && len(probeRTTs) >= max(1, lanes-1) && notsent <= 128*1024 && e.autoSend.waiters.Load() > 0 && budget.CPUKnown && budget.CPU < 80 && budget.HostCPU < 90
+			pathClear := lanes > 0 && ackSamples == lanes && clearPaths >= max(1, lanes-1) && failed <= max(0, lanes-3) && pendingSlow <= max(0, lanes-3) && len(probeRTTs) >= max(1, lanes-1) && notsent <= 128*1024 && sendDemand && budget.CPUKnown && budget.CPU < 80 && budget.HostCPU < 90
 			if delivered < 2 && ackSamples != lanes {
 				delivered = 0
 			}
@@ -389,6 +390,7 @@ func (e *Engine) latencyPacingLoop() {
 			e.autoSend.probeMs.Store(int64(latency))
 			e.autoSend.trialBase.Store(int64(math.Ceil(controller.probeBase)))
 			e.autoSend.setRateMbps(cap)
+			e.refreshResumeCredits()
 		}
 	}
 }

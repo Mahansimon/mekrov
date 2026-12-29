@@ -263,6 +263,12 @@ func TestWANPeakPressure(t *testing.T) {
 		t.Fatal(e)
 	}
 	s.ListenHost = "127.0.0.1"
+	resumeOff := os.Getenv("MEKROV_WAN_RESUME_OFF") == "1" || os.Getenv("MEKROV_WAN_RESUME") == "0"
+	if resumeOff {
+		s.ResumeTCP = pointer(false)
+	} else {
+		s.ResumeTCP = nil
+	}
 	s.MaxStreams = 2048
 	s.CapacityMode = "fixed"
 	if slots > 2048 {
@@ -277,6 +283,7 @@ func TestWANPeakPressure(t *testing.T) {
 		t.Fatal(e)
 	}
 	c.ListenHost = "127.0.0.1"
+	c.ResumeTCP = s.ResumeTCP
 	c.MaxStreams = 2048
 	c.CapacityMode = s.CapacityMode
 	c.Endpoints[0].Address = relay.ln.Addr().String()
@@ -296,7 +303,27 @@ func TestWANPeakPressure(t *testing.T) {
 		t.Fatal(e)
 	}
 	waitOnline(t, a, b)
+	waitLanes(t, a, 4)
+	waitLanes(t, b, 4)
+	if !resumeOff {
+		until := time.Now().Add(10 * time.Second)
+		for !a.resumeReady() || !b.resumeReady() {
+			if time.Now().After(until) {
+				t.Fatal("AUTO resume not negotiated")
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		as, bs := a.Status().NativeResume, b.Status().NativeResume
+		if a.c.ResumeTCP != nil || b.c.ResumeTCP != nil || as == nil || bs == nil || as.Policy != "auto" || bs.Policy != "auto" || as.NegotiatedLanes != 4 || bs.NegotiatedLanes != 4 {
+			t.Fatalf("AUTO fixture did not negotiate all lanes: a=%+v b=%+v", as, bs)
+		}
+	} else if a.resume != nil || b.resume != nil {
+		t.Fatal("explicit classic/off comparator didn't disable resume")
+	}
 	time.Sleep(time.Second)
+	if !a.resumeReady() || !b.resumeReady() {
+		t.Fatal("resume not ready")
+	}
 	all := make([]net.Conn, slots)
 	t.Cleanup(func() {
 		for _, c := range all {
@@ -356,6 +383,7 @@ func TestWANPeakPressure(t *testing.T) {
 	until := time.Now().Add(time.Duration(seconds) * time.Second)
 	sampleStop := make(chan struct{})
 	var recoveryPeakKbps atomic.Int64
+	var creditObserved atomic.Bool
 	var sampleWG sync.WaitGroup
 	sampleWG.Add(1)
 	go func() {
@@ -374,6 +402,10 @@ func TestWANPeakPressure(t *testing.T) {
 						recoveryPeakKbps.Store(x)
 					}
 				}
+				if sb.NativeResume != nil && sb.NativeResume.LaneBulkFlightBytes > 0 && sb.NativeResume.LaneBulkTargetBytes > 0 {
+					creditObserved.Store(true)
+				}
+				t.Logf("Credit sample a=%+v b=%+v", sa.NativeResume, sb.NativeResume)
 				t.Logf("loaded sample %.1fs: caps listener=%d backend=%d Mbps waiters=%d/%d measured delivery=%.1f/%.1f Mbps · backend path-clear=%t probe-ms=%d trial-base=%d", time.Since(relay.epoch).Seconds(), sa.AutoPaceMbps, sb.AutoPaceMbps, sa.AutoPaceWaiters, sb.AutoPaceWaiters, float64(a.autoSend.measuredKbps.Load())/1000, float64(b.autoSend.measuredKbps.Load())/1000, b.autoSend.pathClear.Load(), b.autoSend.probeMs.Load(), b.autoSend.trialBase.Load())
 			}
 		}
@@ -456,6 +488,13 @@ func TestWANPeakPressure(t *testing.T) {
 		}
 	}
 	sa, sb := a.Status(), b.Status()
+	if !resumeOff && (sa.NativeResume.LaneCreditFaults != 0 || sb.NativeResume.LaneCreditFaults != 0) {
+		t.Fatal("lane credit accounting fault")
+	}
+	if !resumeOff && !creditObserved.Load() {
+		t.Fatal("WAN did not exercise lane credit")
+	}
+	t.Logf("Credit final listener=%+v backend=%+v", sa.NativeResume, sb.NativeResume)
 	t.Logf("WAN fixture: %d bytes; bulk_errors=%d; short_ok=%d short_errors=%d p50_ms=%.1f p95_ms=%.1f; slots=%d/%d; carrier_reconnect=%t, total_tcp_carriers=%d", bulkBytes.Load(), bulkErrors.Load(), len(shortRTT), shortErrors, p50, p95, sa.StreamSlotsUsed, sb.StreamSlotsUsed, sa.LastConnectedAt != firstA || sb.LastConnectedAt != firstB, relay.ids.Load())
 	if recoveryMinMbps > 0 && recoveryPeakKbps.Load() < int64(recoveryMinMbps)*1000 {
 		t.Errorf("recovery delivery peaked at %.1f Mbps, expected at least %d", float64(recoveryPeakKbps.Load())/1000, recoveryMinMbps)
