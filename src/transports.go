@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/tls"
 	"encoding/binary"
 	"errors"
@@ -545,7 +546,11 @@ func (r *recordConn) Write(p []byte) (int, error) {
 		binary.BigEndian.PutUint16(b, uint16(n))
 		binary.BigEndian.PutUint16(b[2:], uint16(size))
 		copy(b[4:], p[:n])
-		// Newly allocated padding is already zeroed and protected by TLS.
+		if size > n {
+			if _, e := io.ReadFull(rand.Reader, b[4+n:]); e != nil {
+				return written, e
+			}
+		}
 		if e := writeAll(r.Conn, b); e != nil {
 			return written, e
 		}

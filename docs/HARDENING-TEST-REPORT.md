@@ -1,7 +1,7 @@
 # Mekrov 0.2.12 validation
 
 Base: 0.2.11, commit 395d44027711d8927cc51e9f30a3f90b5e135aa6.
-The following results are controlled local tests, not production WAN certification.
+The following results are controlled local tests, not production WAN certification. The integrated candidate passed its standard regression suites; after the strict stress repeat, the padding-only optimization was conservatively withheld from the stable build. The final source is revalidated through CI and release notes.
 
 ## Security and regression
 
@@ -28,5 +28,7 @@ KCP Gaming/Balanced mixed peers passed both role directions for KCP and KCP-lite
 Linux AMD64 and ARM64 production-format builds passed. ARM64 binaries executed under QEMU: certificate and DTLS identity/legacy/malformed tests, signed release tests, mixed KCP profiles and exact QUIC-DATAGRAM/DTLS 65,507-byte transfers passed. Actual mixed AMD64/ARM64 TCP and datagram forwarding passed in new/new, old-AMD64/new-ARM64, and new-AMD64/old-ARM64 combinations. This is emulation, not physical VPS testing. The CI workflow requests actual AMD64 and ARM64 runners with verified FRP components, Go Vet, Race, and vulnerability scanning.
 
 The 16 GiB Yamux large-transfer check passed both without Race (9.71 s) and with Race (81.25 s of transfer, 82.266 s total), under the original 120-second drain deadline. The full short Yamux Race suite also passed.
+
+In a second strict 3,000-session run of the zero-fill candidate, one short timeout repeated (136,970,240 bytes, p95 5,294.8 ms, no full reconnect). Restoring the original native padding behavior alone gave 140,902,400 verified bytes, 42 short successes, zero timeout and no reconnect (p95 3,321.6 ms). This is a conservative safety decision, not statistical proof of a causal performance regression. Both native and legacy record padding retain the 0.2.11 behavior; no unproven speed claim. A 30-second 100-session soak also passed.
 
 No production server or live tunnel settings were changed. Do not equate synthetic RTT with actual path ping; validate under real traffic after upgrade.

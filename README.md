@@ -14,12 +14,12 @@ Linux x86_64 (amd64) or aarch64 (ARM64) · systemd. Check your server with `unam
 
 **Online · x86_64**
 ```bash
-curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https://github.com/Mahansimon/mekrov/releases/download/v0.2.12/Mekrov-0.2.12.sh -o mekrov.sh && echo 'e9619f5b618ca48e46b78754c1eb02d86873b2d75909c65a24e6c2aa642b4502  mekrov.sh' | sha256sum -c - && sudo bash mekrov.sh
+curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https://github.com/Mahansimon/mekrov/releases/download/v0.2.12/Mekrov-0.2.12.sh -o mekrov.sh && echo '458489335d200b3227357d385dc0c8eb195a817b9d46649ec64ea79083e9c448  mekrov.sh' | sha256sum -c - && sudo bash mekrov.sh
 ```
 
 **Online · ARM64**
 ```bash
-curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https://github.com/Mahansimon/mekrov/releases/download/v0.2.12/Mekrov-0.2.12-arm64.sh -o mekrov.sh && echo 'c92476ec3d8558417d3292e204ae6f9f67f0d97d3b0f150ca173e6535c796bd5  mekrov.sh' | sha256sum -c - && sudo bash mekrov.sh
+curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https://github.com/Mahansimon/mekrov/releases/download/v0.2.12/Mekrov-0.2.12-arm64.sh -o mekrov.sh && echo '16ad8976480eb10215dee402fd83fbc84414db6fc78d0e341da33afd9641c5ee  mekrov.sh' | sha256sum -c - && sudo bash mekrov.sh
 ```
 
 **Offline:** download one matching file, transfer it to the server and run:

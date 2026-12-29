@@ -23,8 +23,9 @@
   admitted request per ten seconds per tunnel.
 - Gaming KCP uses the 10ms update interval and fast mode, while retaining
   congestion control. Other profiles and TCP queue limits are unchanged.
-  Zero-filled padding is encrypted inside the existing authenticated
-  record formats; the record lengths and wire framing are unchanged.
+  Padding content generation was reviewed and benchmarked. The faster
+  zero-fill candidate was not selected for this release after a conservative
+  WAN-like pressure comparison; the previous behavior is preserved.
 
 ## Independent signed release updates
 
