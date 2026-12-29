@@ -147,6 +147,7 @@ type carrierPathReading struct {
 	rttMs, minRTTMs      float64
 	acked, sent, retrans uint64
 	wnd, notsent         uint32
+	cwnd, unacked, rtoUS uint32
 }
 
 func carrierTCPSample(s Session) (carrierPathReading, bool) {
@@ -165,10 +166,17 @@ func carrierTCPSample(s Session) (carrierPathReading, bool) {
 		if e != nil || info.Rtt == 0 {
 			return
 		}
-		sample = carrierPathReading{rttMs: float64(info.Rtt) / 1000, minRTTMs: float64(info.Min_rtt) / 1000, acked: info.Bytes_acked, sent: info.Bytes_sent, retrans: info.Bytes_retrans, wnd: info.Snd_wnd, notsent: info.Notsent_bytes}
+		sample = carrierPathReading{rttMs: float64(info.Rtt) / 1000, minRTTMs: float64(info.Min_rtt) / 1000, acked: info.Bytes_acked, sent: info.Bytes_sent, retrans: info.Bytes_retrans, wnd: info.Snd_wnd, notsent: info.Notsent_bytes, cwnd: info.Snd_cwnd, unacked: info.Unacked, rtoUS: info.Rto}
 		known = true
 	})
 	return sample, known
+}
+
+// A small congestion window alone is normal for an idle socket. A
+// collapsed window with substantial unsent data, or an active retransmission
+// timer lasting a second, is direct evidence of a struggling sender.
+func carrierSendStalled(p carrierPathReading) bool {
+	return p.notsent >= 16*1024 && ((p.cwnd > 0 && p.cwnd <= 4) || (p.unacked > 0 && p.rtoUS >= 1_000_000))
 }
 func carrierWindowSample(s Session) (uint32, uint32, bool) {
 	path, ok := carrierTCPSample(s)

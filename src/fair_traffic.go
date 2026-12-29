@@ -35,8 +35,10 @@ func newFairPacer(mbps int) *fairPacer {
 func newAutoFairPacer() *fairPacer {
 	return &fairPacer{turn: make(chan struct{}, 1), bulkTurn: make(chan struct{}, 1), shortTurn: make(chan struct{}, 1)}
 }
-func (p *fairPacer) setMbps(mbps int) { p.bytesPerSecond.Store(int64(mbps) * 1000000 / 8) }
-func (p *fairPacer) mbps() int        { return int(p.bytesPerSecond.Load() * 8 / 1000000) }
+func (p *fairPacer) setMbps(mbps int)         { p.bytesPerSecond.Store(int64(mbps) * 1000000 / 8) }
+func (p *fairPacer) mbps() int                { b := p.bytesPerSecond.Load(); return int((b*8 + 999999) / 1000000) }
+func (p *fairPacer) setRateMbps(mbps float64) { p.bytesPerSecond.Store(int64(mbps * 1000000 / 8)) }
+func (p *fairPacer) exactMbps() float64       { return float64(p.bytesPerSecond.Load()*8) / 1000000 }
 
 const fairChunk = muxFramePayload
 

@@ -50,6 +50,7 @@ type analyticsPoint struct {
 	PendingOpens         int      `json:"pending_opens,omitempty"`
 	PendingOpenLimit     int      `json:"pending_open_limit,omitempty"`
 	AutoPaceMbps         int      `json:"auto_pace_mbps,omitempty"`
+	AutoPaceExactMbps    float64  `json:"auto_pace_exact_mbps,omitempty"`
 	AutoPaceWaiters      int64    `json:"auto_pace_waiters,omitempty"`
 	AutoPaceTrialBase    int      `json:"auto_pace_trial_base,omitempty"`
 	AutoPacePathClear    bool     `json:"auto_pace_path_clear,omitempty"`
@@ -131,7 +132,7 @@ func analyticsFromStats(s Stats, at time.Time) analyticsPoint {
 	p := analyticsPoint{
 		At: at.UnixMilli(), State: normAnalyticsState(nativeConnectionView(s).state),
 		API: true, Uptime: s.Uptime, UpBytes: s.Upload, DownBytes: s.Download,
-		Rejects: s.CapacityRejected, Drops: s.Drops, AutoPaceMbps: s.AutoPaceMbps, AutoPaceWaiters: s.AutoPaceWaiters, AutoPaceTrialBase: s.AutoPaceTrialBase, AutoPacePathClear: s.AutoPacePathClear, AutoPaceMeasuredMbps: s.AutoPaceMeasuredMbps,
+		Rejects: s.CapacityRejected, Drops: s.Drops, AutoPaceMbps: s.AutoPaceMbps, AutoPaceExactMbps: s.AutoPaceExactMbps, AutoPaceWaiters: s.AutoPaceWaiters, AutoPaceTrialBase: s.AutoPaceTrialBase, AutoPacePathClear: s.AutoPacePathClear, AutoPaceMeasuredMbps: s.AutoPaceMeasuredMbps,
 	}
 	p.TCPMemoryMiB = s.TCPMemoryMiB
 	p.TCPPressureMiB = s.TCPPressureMiB
@@ -553,7 +554,11 @@ func analyticsLiveRender(name string, pts []analyticsPoint) {
 	if p.LaneTarget > 0 {
 		fmt.Printf("  TCP carriers: %d/%d online\n", p.Lanes, p.LaneTarget)
 		if p.AutoPaceMbps > 0 {
-			fmt.Printf("  Adaptive send pacing: %d Mbps · waiters %d\n", p.AutoPaceMbps, p.AutoPaceWaiters)
+			rate := p.AutoPaceExactMbps
+			if rate <= 0 {
+				rate = float64(p.AutoPaceMbps)
+			}
+			fmt.Printf("  Adaptive send pacing: %.2f Mbps · waiters %d\n", rate, p.AutoPaceWaiters)
 			if p.AutoPaceTrialBase > 0 {
 				fmt.Printf("  Rate recovery trial: %d → %d Mbps · delivery %.1f Mbps\n", p.AutoPaceTrialBase, p.AutoPaceMbps, p.AutoPaceMeasuredMbps)
 			} else if p.AutoPacePathClear {

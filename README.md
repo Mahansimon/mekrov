@@ -14,18 +14,18 @@ Linux x86_64 (amd64) or aarch64 (ARM64) · systemd. Check your server with `unam
 
 **Online · x86_64**
 ```bash
-curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https://github.com/Mahansimon/mekrov/releases/download/v0.2.12/Mekrov-0.2.12.sh -o mekrov.sh && echo '458489335d200b3227357d385dc0c8eb195a817b9d46649ec64ea79083e9c448  mekrov.sh' | sha256sum -c - && sudo bash mekrov.sh
+curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https://github.com/Mahansimon/mekrov/releases/download/v0.2.13/Mekrov-0.2.13.sh -o mekrov.sh && echo 'a785d9e6d49c84d5e1f5f784b3053249c21f711918cfb85ba832ec8265fa02ad  mekrov.sh' | sha256sum -c - && sudo bash mekrov.sh
 ```
 
 **Online · ARM64**
 ```bash
-curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https://github.com/Mahansimon/mekrov/releases/download/v0.2.12/Mekrov-0.2.12-arm64.sh -o mekrov.sh && echo '16ad8976480eb10215dee402fd83fbc84414db6fc78d0e341da33afd9641c5ee  mekrov.sh' | sha256sum -c - && sudo bash mekrov.sh
+curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https://github.com/Mahansimon/mekrov/releases/download/v0.2.13/Mekrov-0.2.13-arm64.sh -o mekrov.sh && echo 'a5cddafb1309ac21b45cda6e5c344ade09a8af0d922e1d54a2f4d2e92dd1411b  mekrov.sh' | sha256sum -c - && sudo bash mekrov.sh
 ```
 
 **Offline:** download one matching file, transfer it to the server and run:
 
-- x86_64: [Mekrov-0.2.12.sh](https://github.com/Mahansimon/mekrov/releases/download/v0.2.12/Mekrov-0.2.12.sh) — `sudo bash Mekrov-0.2.12.sh`
-- ARM64: [Mekrov-0.2.12-arm64.sh](https://github.com/Mahansimon/mekrov/releases/download/v0.2.12/Mekrov-0.2.12-arm64.sh) — `sudo bash Mekrov-0.2.12-arm64.sh`
+- x86_64: [Mekrov-0.2.13.sh](https://github.com/Mahansimon/mekrov/releases/download/v0.2.13/Mekrov-0.2.13.sh) — `sudo bash Mekrov-0.2.13.sh`
+- ARM64: [Mekrov-0.2.13-arm64.sh](https://github.com/Mahansimon/mekrov/releases/download/v0.2.13/Mekrov-0.2.13-arm64.sh) — `sudo bash Mekrov-0.2.13-arm64.sh`
 
 All components are bundled; installation requires no network download on a Linux host with the standard system utilities and systemd. 32-bit ARM is not supported.
 

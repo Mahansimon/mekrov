@@ -80,6 +80,7 @@ type adaptiveGate struct {
 	reading            resourceReading
 	sampledAt          time.Time
 	hotSamples         int
+	hostCPUCeiling     int
 	tcpGuard           bool
 	tcpPressureLatched bool
 	tcpCeiling         int
@@ -267,6 +268,23 @@ func (g *adaptiveGate) Update(r resourceReading) {
 			g.tcpCeiling = 0
 		}
 	}
+	// A different named tunnel can momentarily exhaust shared host CPU.
+	// Do not impose a total outage on a demonstrably quiet engine. Freeze
+	// its growth and admit at most bounded replacements plus eight spare
+	// slots from the original quota; own saturation and memory/FD/UDP/
+	// TCP guards still take precedence.
+	if r.CPUKnown && r.HostCPU >= 95 && r.ProcessCPU <= 15 && !g.tcpGuard && !g.udpGuard {
+		if g.hostCPUCeiling == 0 {
+			g.hostCPUCeiling = max(g.used, min(g.limit, g.used+8))
+		}
+		g.canGrow = false
+		g.paused = false
+		g.hotSamples = 0
+		g.limit = min(g.budget, max(g.used, g.hostCPUCeiling))
+		g.reason = "shared host CPU busy; bounded replacement admission"
+		return
+	}
+	g.hostCPUCeiling = 0
 	if r.CPUKnown && (r.ProcessCPU >= 90 || r.HostCPU >= 95) {
 		if r.ProcessCPU >= 97 || r.HostCPU >= 98 {
 			g.hotSamples++
@@ -482,5 +500,5 @@ func (v capacityView) description() string {
 	if v.Mode == "fixed" {
 		return fmt.Sprintf("fixed %d/%d", v.Used, v.Limit)
 	}
-	return fmt.Sprintf("auto %d/%d · safe estimate %d · RAM %d MiB free · FD %d/%d · CPU %.0f%%", v.Used, v.Limit, v.Budget, v.MemoryMiB, v.FDUsed, v.FDLimit, v.CPU)
+	return fmt.Sprintf("auto %d/%d · safe estimate %d · RAM %d MiB free · FD %d/%d · CPU %.0f%% · host CPU %.0f%%", v.Used, v.Limit, v.Budget, v.MemoryMiB, v.FDUsed, v.FDLimit, v.CPU, v.HostCPU)
 }

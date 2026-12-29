@@ -72,6 +72,7 @@ type Stats struct {
 	CapacityCPUKnown     bool         `json:"capacity_cpu_known,omitempty"`
 	FairRateMbps         int          `json:"fair_rate_mbps,omitempty"`
 	AutoPaceMbps         int          `json:"auto_pace_mbps,omitempty"`
+	AutoPaceExactMbps    float64      `json:"auto_pace_exact_mbps,omitempty"`
 	AutoPaceWaiters      int64        `json:"auto_pace_waiters,omitempty"`
 	AutoPaceTrialBase    int          `json:"auto_pace_trial_base,omitempty"`
 	AutoPacePathClear    bool         `json:"auto_pace_path_clear,omitempty"`
@@ -93,24 +94,25 @@ type Stats struct {
 	LastConnectedAt      string       `json:"last_connected_at,omitempty"`
 }
 type link struct {
-	lane         laneIdentity
-	openings     atomic.Int64
-	peerWindow   atomic.Uint32
-	queuedTCP    atomic.Uint32
-	ep           Endpoint
-	s            Session
-	mu           sync.Mutex
-	rtt, jitter  float64
-	recent       []bool
-	history      []float64
-	sent, failed uint64
-	lastErr      string
-	closeReason  string
-	online       bool
-	pings        map[uint64]chan time.Time
-	seq          atomic.Uint64
-	lastInbound  atomic.Int64 // monotonic elapsed nanoseconds since engine start
-	probeStarted atomic.Int64 // same monotonic clock; zero when no probe is waiting
+	lane          laneIdentity
+	openings      atomic.Int64
+	peerWindow    atomic.Uint32
+	queuedTCP     atomic.Uint32
+	kernelStallAt atomic.Int64
+	ep            Endpoint
+	s             Session
+	mu            sync.Mutex
+	rtt, jitter   float64
+	recent        []bool
+	history       []float64
+	sent, failed  uint64
+	lastErr       string
+	closeReason   string
+	online        bool
+	pings         map[uint64]chan time.Time
+	seq           atomic.Uint64
+	lastInbound   atomic.Int64 // monotonic elapsed nanoseconds since engine start
+	probeStarted  atomic.Int64 // same monotonic clock; zero when no probe is waiting
 }
 
 func (l *link) state() RouteState {
@@ -903,6 +905,10 @@ func (e *Engine) reserveTCPLink(base, excluded *link) *link {
 				quality = 1
 				cost += min(1000, 100+float64(age.Milliseconds())/4)
 			}
+		}
+		if at := l.kernelStallAt.Load(); at > 0 && time.Since(e.started)-time.Duration(at-1) <= 3*time.Second {
+			quality = 1
+			cost += 5000
 		}
 		if w := l.peerWindow.Load(); w > 0 && w < 16*1024 && l.queuedTCP.Load() > 16*1024 {
 			quality = 1
@@ -2013,6 +2019,7 @@ func (e *Engine) Status() Stats {
 	s.FairRateMbps = e.c.FairRateMbps
 	if e.autoSend != nil {
 		s.AutoPaceMbps = e.autoSend.mbps()
+		s.AutoPaceExactMbps = e.autoSend.exactMbps()
 		s.AutoPaceWaiters = e.autoSend.waiters.Load()
 		s.AutoPaceTrialBase = int(e.autoSend.trialBase.Load())
 		s.AutoPacePathClear = e.autoSend.pathClear.Load()

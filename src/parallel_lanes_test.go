@@ -283,3 +283,44 @@ func TestHealthyLaneWinsDespiteLowerSuspectSessionCount(t *testing.T) {
 		t.Fatal("suspect lane preferred because it has fewer streams")
 	}
 }
+
+func TestKernelStallNewOpensFavorHealthyLane(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	a := &link{s: &failedProbeSession{done: make(chan struct{})}, lane: laneIdentity{Multi: true, Index: 0}, online: true, rtt: 50}
+	b := &link{s: &failedProbeSession{done: make(chan struct{})}, lane: laneIdentity{Multi: true, Index: 1}, online: true, rtt: 90}
+	e := &Engine{ctx: ctx, started: time.Now().Add(-time.Second)}
+	e.tcpLanes[0], e.tcpLanes[1] = a, b
+	a.kernelStallAt.Store(1)
+	if got := e.reserveTCPLink(a, nil); got != b {
+		t.Fatal("kernel-stalled lane selected")
+	}
+	b.openings.Add(-1)
+	// All suspect: leave best-effort admission; never reset existing streams.
+	b.kernelStallAt.Store(1)
+	if got := e.reserveTCPLink(a, nil); got == nil {
+		t.Fatal("all suspect lanes blocked")
+	}
+	a.kernelStallAt.Store(0)
+	b.kernelStallAt.Store(0)
+	if got := e.reserveTCPLink(a, nil); got != a {
+		t.Fatal("recovered lane not restored")
+	}
+}
+func TestCarrierKernelStallRequiresBacklog(t *testing.T) {
+	// All four 6060 sockets had cwnd 2–4 and 17–56 KiB not yet sent.
+	for _, v := range []uint32{2, 3, 4} {
+		if !carrierSendStalled(carrierPathReading{cwnd: v, notsent: 17400}) {
+			t.Fatal("field backlog ignored", v)
+		}
+	}
+	if carrierSendStalled(carrierPathReading{cwnd: 2}) {
+		t.Fatal("idle window treated as stall")
+	}
+	if !carrierSendStalled(carrierPathReading{cwnd: 10, unacked: 10, rtoUS: 2992000, notsent: 48 * 1024}) {
+		t.Fatal("active stalled timer ignored")
+	}
+	if carrierSendStalled(carrierPathReading{cwnd: 30, unacked: 10, rtoUS: 300000, notsent: 48 * 1024}) {
+		t.Fatal("healthy backlog treated as stall")
+	}
+}

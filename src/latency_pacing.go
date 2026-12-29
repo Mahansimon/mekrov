@@ -14,21 +14,52 @@ import (
 type latencyController struct {
 	lastDelivered                                                            float64
 	baseline                                                                 float64
-	capMbps                                                                  int
+	capMbps                                                                  float64
 	congested, healthy, idle                                                 int
 	lowDeliverySamples                                                       int
+	fractionalSamples                                                        int
 	probeGoodSamples, probeTicks, probeGains, probeCooldown, probeBadSamples int
-	probeBase                                                                int
+	probeBase                                                                float64
 	probeDelivery, probeRTT                                                  float64
 }
 
-func (c *latencyController) step(rtt, delivered float64, failed int, lanes int) int {
+// A completely stalled socket does not expose a usable bandwidth estimate.
+// Fractional limits are only derived from positive, independent ACK delivery
+// with queue evidence. Preserve established whole-Mbps behavior above 2 Mbps.
+const minMeasuredRate = 0.25
+
+func boundedPaceRate(delivered, factor float64) float64 {
+	if delivered >= 2 {
+		return max(2, math.Floor(delivered*factor))
+	}
+	return max(minMeasuredRate, math.Floor(delivered*factor*10)/10)
+}
+func growPaceRate(rate float64) float64 {
+	if rate < 2 {
+		return math.Ceil(max(rate+0.1, rate*1.15)*10) / 10
+	}
+	return max(rate+2, math.Floor(rate*1.15))
+}
+func trialPaceRate(rate float64) float64 {
+	if rate < 2 {
+		return math.Ceil((rate+max(0.1, rate*0.1))*10) / 10
+	}
+	return rate + max(1, math.Ceil(rate*0.10))
+}
+func trialGain(delivery float64) float64 {
+	if delivery < 2 {
+		return max(0.05, delivery*0.05)
+	}
+	return max(0.5, delivery*0.05)
+}
+
+func (c *latencyController) step(rtt, delivered float64, failed int, lanes int) float64 {
 	return c.stepWithDemand(rtt, delivered, failed, lanes, delivered > 2)
 }
-func (c *latencyController) stepWithDemand(rtt, delivered float64, failed int, lanes int, demand bool) int {
+func (c *latencyController) stepWithDemand(rtt, delivered float64, failed int, lanes int, demand bool) float64 {
 	return c.stepObserved(rtt, delivered, failed, lanes, demand, false)
 }
-func (c *latencyController) stepObserved(rtt, delivered float64, failed int, lanes int, demand, earlyQueue bool) int {
+func (c *latencyController) stepObserved(rtt, delivered float64, failed int, lanes int, demand, earlyQueue bool) float64 {
 	if lanes == 0 {
 		c.lastDelivered = 0
 		c.baseline = 0
@@ -39,7 +70,7 @@ func (c *latencyController) stepObserved(rtt, delivered float64, failed int, lan
 		c.lowDeliverySamples = 0
 		return 0
 	}
-	if delivered >= 2 {
+	if delivered >= 2 || (earlyQueue && delivered >= minMeasuredRate) {
 		c.lastDelivered = delivered
 	}
 	if !demand && delivered < 1 && rtt > 0 && c.baseline > 0 {
@@ -51,7 +82,7 @@ func (c *latencyController) stepObserved(rtt, delivered float64, failed int, lan
 	// One failed lane does not penalize the other working carriers.
 	delayed := c.baseline > 0 && rtt > max(c.baseline*1.6, c.baseline+100)
 	severe := failed >= max(2, lanes-1)
-	if c.capMbps > 0 && demand && (delayed || severe) && delivered >= 2 && delivered < float64(c.capMbps)*0.90 {
+	if c.capMbps > 0 && demand && (delayed || severe) && (delivered >= 2 || (earlyQueue && delivered >= minMeasuredRate)) && delivered < c.capMbps*0.90 {
 		c.lowDeliverySamples++
 	} else {
 		c.lowDeliverySamples = 0
@@ -72,24 +103,24 @@ func (c *latencyController) stepObserved(rtt, delivered float64, failed int, lan
 			// evidence that path capacity has fallen again. Repeatedly taking
 			// 90% of a self-imposed limit starves every bulk stream.
 			if c.capMbps == 0 {
-				if delivered >= 2 {
-					c.capMbps = max(2, int(math.Floor(delivered*0.90)))
+				if delivered >= 2 || (earlyQueue && delivered >= minMeasuredRate) {
+					c.capMbps = boundedPaceRate(delivered, 0.90)
 				} else if c.lastDelivered >= 2 {
 					// Stall with actual previous delivery: one cautious
 					// backoff. An unmeasurable route is not a 0-Mbps estimate.
-					c.capMbps = max(2, int(c.lastDelivered*0.65))
+					c.capMbps = boundedPaceRate(c.lastDelivered, 0.65)
 				}
 			} else if c.lowDeliverySamples >= 2 && delivered < float64(c.capMbps)*0.55 {
 				// A confirmed abrupt collapse needs immediate drain room.
 				// A little extra headroom on this ONE reduction releases
 				// old queued bytes, without reintroducing a rate ratchet.
-				c.capMbps = max(2, int(math.Floor(delivered*0.75)))
+				c.capMbps = boundedPaceRate(delivered, 0.75)
 				c.lowDeliverySamples = 0
 			} else if c.lowDeliverySamples >= 3 {
 				// Only a sustained, material shortfall relative to the
 				// applied cap justifies further reduction. Zero/near-zero
 				// samples and self-limited goodput must not ratchet it down.
-				c.capMbps = max(2, int(math.Floor(delivered*0.90)))
+				c.capMbps = boundedPaceRate(delivered, 0.90)
 				c.lowDeliverySamples = 0
 			}
 			c.congested = 0
@@ -99,7 +130,7 @@ func (c *latencyController) stepObserved(rtt, delivered float64, failed int, lan
 		if !delayed && !severe {
 			c.healthy++
 			if c.capMbps > 0 && c.healthy >= 3 && delivered >= float64(c.capMbps)*0.75 {
-				c.capMbps = max(c.capMbps+2, int(float64(c.capMbps)*1.15))
+				c.capMbps = growPaceRate(c.capMbps)
 				c.healthy = 0
 			}
 		} else {
@@ -123,10 +154,20 @@ func (c *latencyController) stepObserved(rtt, delivered float64, failed int, lan
 // A permanently elevated mux RTT can otherwise pin a recovered path forever.
 // Do not treat this evidence as a proof of spare bandwidth: accept the higher
 // ceiling only if measured delivery increases without worsening queue/RTT.
-func (c *latencyController) stepPathObserved(rtt, delivered float64, failed, lanes int, demand, earlyQueue, pathClear bool) int {
+func (c *latencyController) stepPathObserved(rtt, delivered float64, failed, lanes int, demand, earlyQueue, pathClear bool) float64 {
 	if lanes == 0 {
 		*c = latencyController{}
 		return 0
+	}
+	// Two independent queued samples protect against transient low delivery
+	// during a carrier replacement or a single delayed ACK interval.
+	if demand && earlyQueue && delivered >= minMeasuredRate && delivered < 2 {
+		c.fractionalSamples++
+		if c.fractionalSamples < 2 {
+			earlyQueue = false
+		}
+	} else {
+		c.fractionalSamples = 0
 	}
 	if c.probeCooldown > 0 {
 		c.probeCooldown--
@@ -136,12 +177,12 @@ func (c *latencyController) stepPathObserved(rtt, delivered float64, failed, lan
 	// old queue immediately rather than waiting for another probe cycle.
 	// Require a material shortfall relative to the CURRENT cap; near-cap
 	// goodput still cannot ratchet the rate downward.
-	if c.capMbps > 0 && demand && earlyQueue && delivered >= 2 && delivered < float64(c.capMbps)*0.55 {
+	if c.capMbps > 0 && demand && earlyQueue && delivered >= minMeasuredRate && delivered < c.capMbps*0.55 {
 		if c.probeBase > 0 {
 			c.finishRateProbe(false)
 		}
 		if delivered < float64(c.capMbps)*0.55 {
-			c.capMbps = max(2, int(math.Floor(delivered*0.75)))
+			c.capMbps = boundedPaceRate(delivered, 0.75)
 			c.congested, c.healthy, c.lowDeliverySamples, c.probeGoodSamples = 0, 0, 0, 0
 			c.probeCooldown = max(c.probeCooldown, 6)
 		}
@@ -165,7 +206,7 @@ func (c *latencyController) stepPathObserved(rtt, delivered float64, failed, lan
 			c.probeBadSamples = 0
 		}
 		c.probeTicks++
-		if pathClear && delivered >= c.probeDelivery+max(0.5, c.probeDelivery*0.05) && delivered >= float64(c.capMbps)*0.90 {
+		if pathClear && delivered >= c.probeDelivery+trialGain(c.probeDelivery) && delivered >= float64(c.capMbps)*0.90 {
 			c.probeGains++
 		}
 		if c.probeTicks >= 5 {
@@ -192,7 +233,7 @@ func (c *latencyController) stepPathObserved(rtt, delivered float64, failed, lan
 		if c.probeGoodSamples >= 5 {
 			c.probeBase, c.probeDelivery, c.probeRTT = cap, delivered, rtt
 			c.probeTicks, c.probeGains, c.probeGoodSamples, c.probeBadSamples = 0, 0, 0, 0
-			c.capMbps = cap + max(1, int(math.Ceil(float64(cap)*0.10)))
+			c.capMbps = trialPaceRate(cap)
 			return c.capMbps
 		}
 	} else {
@@ -268,7 +309,7 @@ func (e *Engine) latencyPacingLoop() {
 			current := e.tcpLanes
 			e.mu.Unlock()
 			var probeRTTs []float64
-			var failed, lanes, ackSamples, pendingSlow, clearPaths int
+			var failed, lanes, ackSamples, pendingSlow, clearPaths, stalledPaths int
 			var acked, notsent uint64
 			nextACK := map[*link]uint64{}
 			for _, l := range current {
@@ -299,7 +340,13 @@ func (e *Engine) latencyPacingLoop() {
 				}
 				if path, ok := carrierTCPSample(l.s); ok {
 					notsent += uint64(path.notsent)
-					if clearTCPPath(path) {
+					if carrierSendStalled(path) {
+						stalledPaths++
+						l.kernelStallAt.Store(time.Since(e.started).Nanoseconds() + 1)
+					} else {
+						l.kernelStallAt.Store(0)
+					}
+					if clearTCPPath(path) && !carrierSendStalled(path) {
 						clearPaths++
 					}
 					nextACK[l] = path.acked
@@ -321,8 +368,8 @@ func (e *Engine) latencyPacingLoop() {
 			demand := backlogged || (appRate > 2 && (controller.capMbps == 0 || delivered >= float64(controller.capMbps)*0.65))
 			// Complete independent ACK samples and actual queue evidence may
 			// justify immediate drainage even when a cap is already active.
-			measuredQueue := ackSamples == lanes && lanes > 0 && (notsent > 32*1024 && appRate > delivered*1.25 || pendingSlow >= max(2, (lanes+1)/2))
-			earlyQueue := delivered >= 2 && measuredQueue
+			measuredQueue := ackSamples == lanes && lanes > 0 && (notsent > 32*1024 && appRate > delivered*1.25 || pendingSlow >= max(2, (lanes+1)/2) || (delivered < 2 && stalledPaths >= max(1, (lanes+1)/2)))
+			earlyQueue := measuredQueue && (delivered >= 2 || (delivered >= minMeasuredRate && backlogged))
 			if controller.capMbps == 0 && delivered >= 2 && pendingSlow >= max(2, (lanes+1)/2) {
 				earlyQueue = true
 			}
@@ -334,11 +381,14 @@ func (e *Engine) latencyPacingLoop() {
 			// send-clock demand, a small kernel queue and healthy resources.
 			budget := e.gate.Snapshot()
 			pathClear := lanes > 0 && ackSamples == lanes && clearPaths >= max(1, lanes-1) && failed <= max(0, lanes-3) && pendingSlow <= max(0, lanes-3) && len(probeRTTs) >= max(1, lanes-1) && notsent <= 128*1024 && e.autoSend.waiters.Load() > 0 && budget.CPUKnown && budget.CPU < 80 && budget.HostCPU < 90
+			if delivered < 2 && ackSamples != lanes {
+				delivered = 0
+			}
 			cap := controller.stepPathObserved(latency, delivered, failed, lanes, demand, earlyQueue, pathClear)
 			e.autoSend.pathClear.Store(pathClear)
 			e.autoSend.probeMs.Store(int64(latency))
-			e.autoSend.trialBase.Store(int64(controller.probeBase))
-			e.autoSend.setMbps(cap)
+			e.autoSend.trialBase.Store(int64(math.Ceil(controller.probeBase)))
+			e.autoSend.setRateMbps(cap)
 		}
 	}
 }

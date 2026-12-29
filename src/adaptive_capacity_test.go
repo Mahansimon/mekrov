@@ -269,3 +269,43 @@ func TestLegacyCapacityAutoMigration(t *testing.T) {
 		t.Fatalf("rc3 config not migrated to safe automatic starting target: %+v", v)
 	}
 }
+
+func TestQuietTunnelSharedHostCPUDoesNotBlackout(t *testing.T) {
+	g := newAdaptiveGate(Config{MaxStreams: 1024, CapacityMode: "auto"})
+	g.Update(sampleHealthy())
+	for i := 0; i < 248; i++ {
+		if !g.Acquire() {
+			t.Fatal("initial admission")
+		}
+	}
+	hot := sampleHealthy()
+	hot.HostCPU, hot.ProcessCPU = 99, 1
+	for i := 0; i < 5; i++ {
+		g.Update(hot)
+	}
+	for i := 0; i < 8; i++ {
+		if !g.Acquire() {
+			t.Fatal("quiet peer was blacked out", i)
+		}
+	}
+	for i := 0; i < 5; i++ {
+		g.Update(hot)
+	}
+	if g.Acquire() {
+		t.Fatal("quiet peer expanded during shared host pressure")
+	}
+	g.Release()
+	if !g.Acquire() {
+		t.Fatal("replacement flow wrongly blocked")
+	}
+	hot.ProcessCPU = 99
+	g.Update(hot)
+	g.Update(hot)
+	if g.Acquire() {
+		t.Fatal("own CPU saturation not protected")
+	}
+	g.Update(sampleHealthy())
+	if !g.Acquire() {
+		t.Fatal("did not recover from pressure")
+	}
+}
