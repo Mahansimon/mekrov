@@ -774,6 +774,17 @@ func (f *Flow) RunLane(carrierCtx context.Context, id Binding, l io.ReadWriteClo
 			f.fail(e)
 		}
 	}
+	// The old carrier can lose the final DONE after both endpoints have
+	// already delivered and acknowledged the complete TCP half-closes.
+	// In that precise state there is no application data left to recover.
+	// Waiting for a reattach/grace would retain thousands of finished slots.
+	// Check after both workers retire so their final ACK/FIN state is stable.
+	f.mu.Lock()
+	terminal := !f.closing && f.hooks.AutoComplete && f.txFinAck && f.rxFin && f.reportedFin
+	f.mu.Unlock()
+	if terminal {
+		f.fail(ErrComplete)
+	}
 	f.mu.Lock()
 	ok := f.releaseAllCredit()
 	f.running = false
@@ -783,6 +794,9 @@ func (f *Flow) RunLane(carrierCtx context.Context, id Binding, l io.ReadWriteClo
 	if !ok {
 		f.fail(ErrProtocol)
 		return ErrProtocol
+	}
+	if terminal {
+		return ErrComplete
 	}
 	return err
 }
