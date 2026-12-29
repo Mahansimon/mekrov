@@ -121,7 +121,19 @@ func TestResumeRealEngineStress(t *testing.T) {
 		}
 	}()
 	t.Cleanup(func() { target.Close(); <-stopping; accepted.Wait() })
-	control, published := freePort(t, false), freePort(t, false)
+	// Reserve both ports at the same time until the engine is about to
+	// bind; sequential freePort calls can legally choose the same port.
+	controlLease, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer controlLease.Close()
+	publishedLease, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer publishedLease.Close()
+	control, published := controlLease.Addr().(*net.TCPAddr).Port, publishedLease.Addr().(*net.TCPAddr).Port
 	relay := newResumeBlackoutRelay(t, addrFor("127.0.0.1", control))
 	s, err := newServer("resume-stress", "127.0.0.1", "reverse", "tcp", "balanced", "mekrov-tcp", control, published, target.Addr().(*net.TCPAddr).Port)
 	if err != nil {
@@ -157,6 +169,8 @@ func TestResumeRealEngineStress(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { a.Close(); b.Close(); a.Wait(); b.Wait() })
+	_ = controlLease.Close()
+	_ = publishedLease.Close()
 	if err = a.Start(); err != nil {
 		t.Fatal(err)
 	}
