@@ -14,12 +14,12 @@ Linux x86_64 (amd64) or aarch64 (ARM64) · systemd. Check your server with `unam
 
 **Online · x86_64**
 ```bash
-curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https://github.com/Mahansimon/mekrov/releases/download/v0.2.14/Mekrov-0.2.14.sh -o mekrov.sh && echo '9e71da841880880760e9d2b76f64f475578688e8ac5a63da5efcdef5b83e4bc5  mekrov.sh' | sha256sum -c - && sudo bash mekrov.sh
+curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https://github.com/Mahansimon/mekrov/releases/download/v0.2.14/Mekrov-0.2.14.sh -o mekrov.sh && echo '2c2dc7693fb19a59897fb529f04194b06f1da0b20421b0c9ceee703f30908aaf  mekrov.sh' | sha256sum -c - && sudo bash mekrov.sh
 ```
 
 **Online · ARM64**
 ```bash
-curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https://github.com/Mahansimon/mekrov/releases/download/v0.2.14/Mekrov-0.2.14-arm64.sh -o mekrov.sh && echo 'e8ca9d242b2a003f6b131c8656e4086d7c587ac853ab52a785723ac0c093ba31  mekrov.sh' | sha256sum -c - && sudo bash mekrov.sh
+curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https://github.com/Mahansimon/mekrov/releases/download/v0.2.14/Mekrov-0.2.14-arm64.sh -o mekrov.sh && echo 'eaa0761a9142924b13dd833e6ccf345771688c76c3badfdc1d6cf48223704594  mekrov.sh' | sha256sum -c - && sudo bash mekrov.sh
 ```
 
 **Offline:** download one matching file, transfer it to the server and run:
@@ -50,7 +50,7 @@ Keep pairing links private. Open only required ports.
 - Native direct/reverse TCP and UDP forwarding, with one-link pairing.
 - Mekrov TCP, TCP/TLS, WSS, HTTP/2, HTTP/3, QUIC, DTLS and KCP; Smart Tunneling, gaming profiles, TUN and FRP.
 - Authenticated Noise encryption and optional TLS hybrid key exchange on supported carriers.
-- Native TCP tunnels with compatible peers automatically distribute connections across up to four authenticated carriers. Adaptive pacing follows current acknowledged delivery rather than a historical peak; bounded short-request priority reduces waiting behind bulk writers. Individual flows on a failed carrier cannot migrate. Live Analytics separates kernel TCP RTT from tunnel probe latency and labels cumulative retransmitted-byte ratio.
+- Native TCP tunnels with compatible peers automatically distribute connections across up to four authenticated carriers. Adaptive pacing follows current acknowledged delivery rather than a historical peak; bounded short-request priority reduces waiting behind bulk writers. Eligible native multi-lane TCP peers negotiate Resume automatically: a retained application socket can reattach to another authenticated carrier within bounded grace (12s detached), with cumulative byte ACKs, bounded per-carrier outstanding data and fair FIFO; no process-restart recovery or guarantee of uninterrupted service. Older peers and resource-limited flows use classic forwarding. Live Analytics distinguishes recent/cumulative retransmissions, stage latency and Resume credit/recovery.
 - Resource-aware AUTO admission; measured RAM, CPU, descriptor and Linux TCP memory headroom. Bounded loopback buffers and pending stream setup protect the existing carriers without changing host sysctls. Optional per-direction shared TCP bandwidth limit.
 - Live analytics and sampled history for native tunnels, diagnostics, peer recovery and encrypted portable configuration backup (native/TUN/FRP).
 - Built-in stable-release update, verified offline installer and local binary rollback.
