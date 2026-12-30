@@ -351,6 +351,9 @@ func (e *Engine) Start() error {
 	}
 	if e.autoSend != nil {
 		e.startTask(e.latencyPacingLoop)
+		if e.resume != nil && e.listenerSide() {
+			e.startTask(e.resumeSelectiveLoop)
+		}
 	}
 	return nil
 }
@@ -1004,11 +1007,13 @@ func (e *Engine) openTCPPeer(base *link) (Stream, *link, error) {
 		ctx, cancel := context.WithDeadline(e.ctx, deadline)
 		start := nativeStageStart(l)
 		s, err := l.s.Open(ctx)
+		openStage := "OPEN/SYN submission"
 		if err == nil && l.lane.Multi {
 			// Yamux Open returns after the SYN is written, not after its ACK.
 			// Do not send the backend op until the peer has accepted this
 			// stream. A stalled lane can then be abandoned without replay.
 			if w, ok := s.(interface{ WaitEstablished(context.Context) error }); ok {
+				openStage = "peer mux ACK"
 				err = w.WaitEstablished(ctx)
 				if err != nil {
 					cleanup, stop := context.WithTimeout(context.Background(), 250*time.Millisecond)
@@ -1034,6 +1039,9 @@ func (e *Engine) openTCPPeer(base *link) (Stream, *link, error) {
 			return s, l, nil
 		}
 		last = err
+		if l.ep.Transport == "mekrov-tcp" && l.lane.Multi {
+			last = fmt.Errorf("%s: %w", openStage, err)
+		}
 		if !l.lane.Multi || e.ctx.Err() != nil || time.Until(overall) <= 0 {
 			break
 		}
@@ -1475,7 +1483,7 @@ func (e *Engine) dispatchStream(s Stream, l *link) {
 		<-e.headerSem
 		return
 	}
-	if h[0] == opResumeCapability || h[0] == opResumeOpen || h[0] == opResumeAttach {
+	if h[0] == opResumeCapability || h[0] == opResumeOpen || h[0] == opResumeAttach || h[0] == opResumeSelective {
 		pending := true
 		release := func() {
 			if pending {

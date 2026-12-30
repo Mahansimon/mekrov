@@ -95,6 +95,7 @@ type Hooks struct {
 	Acked         func(int)
 	Received      func(int)
 	AutoComplete  bool
+	AllowReplace  bool
 	HalfIdle      time.Duration
 }
 
@@ -121,6 +122,8 @@ type Flow struct {
 	peerDone                             bool
 	attachments                          uint64
 	lastProgress                         time.Time
+	rxLastAt                             time.Time
+	selectivePaused                      bool
 	mu                                   sync.Mutex
 	changed                              chan struct{}
 	local                                net.Conn
@@ -418,6 +421,7 @@ func (f *Flow) receive(l io.ReadWriteCloser) error {
 				}
 				f.mu.Lock()
 				f.rx = end
+				f.rxLastAt = time.Now()
 				f.notifyControl()
 				f.lastProgress = time.Now()
 				if f.hooks.Received != nil {
@@ -590,8 +594,9 @@ func (f *Flow) send(ctx context.Context, l io.ReadWriteCloser, first bool) error
 			control := f.control
 			credit := f.credit
 			f.mu.Unlock()
-			// Control may interrupt either the existing pacing turn or lane-credit
-			// admission. Credit is reserved only after the pacer grants its turn.
+			// A lane that cannot admit another frame must not consume the shared
+			// pacing turn. Reserve bounded per-lane credit first, then pace.
+			// Until a span is committed, every interrupt refunds that reservation.
 			ackDue := due
 			if piggy && wantAck {
 				ackDue = time.Now().Add(10 * time.Millisecond)
@@ -606,20 +611,6 @@ func (f *Flow) send(ctx context.Context, l io.ReadWriteCloser, first bool) error
 				}
 				preferData = false
 			}
-			if f.hooks.PaceControl != nil {
-				ok, e := f.hooks.PaceControl(ctx, n, control, ackDue)
-				if e != nil {
-					return e
-				}
-				if !ok {
-					interrupted()
-					continue
-				}
-			} else if f.hooks.Pace != nil {
-				if e := f.hooks.Pace(ctx, n); e != nil {
-					return e
-				}
-			}
 			short := n <= 1024
 			if credit != nil {
 				ok, e := credit.Acquire(ctx, n, short, control, ackDue)
@@ -629,6 +620,29 @@ func (f *Flow) send(ctx context.Context, l io.ReadWriteCloser, first bool) error
 				if !ok {
 					interrupted()
 					continue
+				}
+			}
+			refund := func() bool {
+				return credit == nil || credit.release(n, short)
+			}
+			if f.hooks.PaceControl != nil {
+				ok, e := f.hooks.PaceControl(ctx, n, control, ackDue)
+				if e != nil || !ok {
+					if !refund() {
+						return ErrProtocol
+					}
+					if e != nil {
+						return e
+					}
+					interrupted()
+					continue
+				}
+			} else if f.hooks.Pace != nil {
+				if e := f.hooks.Pace(ctx, n); e != nil {
+					if !refund() {
+						return ErrProtocol
+					}
+					return e
 				}
 			}
 			// ACK may have arrived during pace/credit wait, including a late

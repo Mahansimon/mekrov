@@ -118,6 +118,15 @@ func (s *Stream) WaitEstablished(ctx context.Context) error {
 		return ErrStreamClosed
 	}
 }
+
+// A remote FIN alone is a valid half-close, including before Accept.
+// Only terminal reset/closed states are abandoned incoming streams.
+func (s *Stream) retiredBeforeAccept() bool {
+	s.stateLock.Lock()
+	defer s.stateLock.Unlock()
+	return s.state == streamReset || s.state == streamClosed
+}
+
 func (s *Stream) signalEstablishment() { s.establishOnce.Do(func() { close(s.establishCh) }) }
 
 // Read is used to read from the stream

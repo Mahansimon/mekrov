@@ -201,6 +201,10 @@ result:
 	sa, sb := a.Status(), b.Status()
 	t.Logf("STEADY_RESULT bytes=%d bulk_errors=%d short_ok=%d short_errors=%d p50_ms=%.1f p95_ms=%.1f p99_ms=%.1f burst_ok=%d burst_errors=%d slots=%d/%d full_reconnect=%t total_carriers=%d", bytesOK.Load(), bulkErr.Load(), len(durations), shortErr.Load(), p50, p95, p99, burstOK.Load(), burstErr.Load(), sa.StreamSlotsUsed, sb.StreamSlotsUsed, sa.LastConnectedAt != firstA || sb.LastConnectedAt != firstB, relay.ids.Load())
 	t.Logf("Resume credit listener=%+v backend=%+v", sa.NativeResume, sb.NativeResume)
+	t.Logf("steady selective moves: %d recovered: %d", a.resume.selectiveMoves.Load(), a.resumeRecovered.Load())
+	if a.resume.selectiveMoves.Load() != 0 {
+		t.Fatal("healthy steady test moved flows")
+	}
 	if bulkErr.Load() != 0 || shortErr.Load() != 0 || burstErr.Load() != 0 || burstOK.Load() != burst || sa.LastConnectedAt != firstA || sb.LastConnectedAt != firstB || sa.NativeResume == nil || sb.NativeResume == nil || sa.NativeResume.LaneCreditFaults != 0 || sb.NativeResume.LaneCreditFaults != 0 {
 		t.Fatal("steady churn regression")
 	}

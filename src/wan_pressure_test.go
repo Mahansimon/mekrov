@@ -495,6 +495,17 @@ func TestWANPeakPressure(t *testing.T) {
 		t.Fatal("WAN did not exercise lane credit")
 	}
 	t.Logf("Credit final listener=%+v backend=%+v", sa.NativeResume, sb.NativeResume)
+	t.Logf("selective moves: %d recovered: %d", a.resume.selectiveMoves.Load(), a.resumeRecovered.Load())
+	if drop && relay.enabled.Load() && a.resume.selectiveMoves.Load() == 0 {
+		t.Error("selective migration was not exercised")
+	}
+	if !relay.enabled.Load() && a.resume.selectiveMoves.Load() != 0 {
+		t.Error("healthy lanes were moved")
+	}
+	if a.resumeRecovered.Load() < a.resume.selectiveMoves.Load() {
+		t.Error("some moved flows did not reattach")
+	}
+
 	t.Logf("WAN fixture: %d bytes; bulk_errors=%d; short_ok=%d short_errors=%d p50_ms=%.1f p95_ms=%.1f; slots=%d/%d; carrier_reconnect=%t, total_tcp_carriers=%d", bulkBytes.Load(), bulkErrors.Load(), len(shortRTT), shortErrors, p50, p95, sa.StreamSlotsUsed, sb.StreamSlotsUsed, sa.LastConnectedAt != firstA || sb.LastConnectedAt != firstB, relay.ids.Load())
 	if recoveryMinMbps > 0 && recoveryPeakKbps.Load() < int64(recoveryMinMbps)*1000 {
 		t.Errorf("recovery delivery peaked at %.1f Mbps, expected at least %d", float64(recoveryPeakKbps.Load())/1000, recoveryMinMbps)

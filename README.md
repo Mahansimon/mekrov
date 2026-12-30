@@ -14,22 +14,24 @@ Linux x86_64 (amd64) or aarch64 (ARM64) · systemd. Check your server with `unam
 
 **Online · x86_64**
 ```bash
-curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https://github.com/Mahansimon/mekrov/releases/download/v0.2.14/Mekrov-0.2.14.sh -o mekrov.sh && echo '2c2dc7693fb19a59897fb529f04194b06f1da0b20421b0c9ceee703f30908aaf  mekrov.sh' | sha256sum -c - && sudo bash mekrov.sh
+curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https://github.com/Mahansimon/mekrov/releases/download/v0.2.15/Mekrov-0.2.15.sh -o mekrov.sh && echo 'a14aa30af21619262e6b19fb04f7b552475df98ab2c4774f560b5565b84e5b1e  mekrov.sh' | sha256sum -c - && sudo bash mekrov.sh
 ```
 
 **Online · ARM64**
 ```bash
-curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https://github.com/Mahansimon/mekrov/releases/download/v0.2.14/Mekrov-0.2.14-arm64.sh -o mekrov.sh && echo 'eaa0761a9142924b13dd833e6ccf345771688c76c3badfdc1d6cf48223704594  mekrov.sh' | sha256sum -c - && sudo bash mekrov.sh
+curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https://github.com/Mahansimon/mekrov/releases/download/v0.2.15/Mekrov-0.2.15-arm64.sh -o mekrov.sh && echo '407c5fe05024e5838965b51bb8c299d45ca90c7420de7edb86af1442400c590a  mekrov.sh' | sha256sum -c - && sudo bash mekrov.sh
 ```
 
 **Offline:** download one matching file, transfer it to the server and run:
 
-- x86_64: [Mekrov-0.2.14.sh](https://github.com/Mahansimon/mekrov/releases/download/v0.2.14/Mekrov-0.2.14.sh) — `sudo bash Mekrov-0.2.14.sh`
-- ARM64: [Mekrov-0.2.14-arm64.sh](https://github.com/Mahansimon/mekrov/releases/download/v0.2.14/Mekrov-0.2.14-arm64.sh) — `sudo bash Mekrov-0.2.14-arm64.sh`
+- x86_64: [Mekrov-0.2.15.sh](https://github.com/Mahansimon/mekrov/releases/download/v0.2.15/Mekrov-0.2.15.sh) — `sudo bash Mekrov-0.2.15.sh`
+- ARM64: [Mekrov-0.2.15-arm64.sh](https://github.com/Mahansimon/mekrov/releases/download/v0.2.15/Mekrov-0.2.15-arm64.sh) — `sudo bash Mekrov-0.2.15-arm64.sh`
 
 All components are bundled; installation requires no network download on a Linux host with the standard system utilities and systemd. 32-bit ARM is not supported.
 
 To open Mekrov again: `sudo mekrov`.
+
+**0.2.15:** selective Resume can reattach a bounded batch of recently active affected native TCP flows when one carrier stalls and healthy alternatives exist, without restarting the whole carrier. Both peers must negotiate support. Existing configurations and AUTO remain unchanged; update both hosts then restart the selected tunnel. [Local test results](docs/SELECTIVE-RESUME-REVIEW.md).
 
 **Release verification:** 0.2.12 and later use an independent pinned Ed25519 public key for automatic online updates. For a first install or upgrade from an older version, obtain the initial checksum/public key through a trusted channel and see the [security and migration guide](docs/SECURITY-UPDATE.md).
 
@@ -50,7 +52,7 @@ Keep pairing links private. Open only required ports.
 - Native direct/reverse TCP and UDP forwarding, with one-link pairing.
 - Mekrov TCP, TCP/TLS, WSS, HTTP/2, HTTP/3, QUIC, DTLS and KCP; Smart Tunneling, gaming profiles, TUN and FRP.
 - Authenticated Noise encryption and optional TLS hybrid key exchange on supported carriers.
-- Native TCP tunnels with compatible peers automatically distribute connections across up to four authenticated carriers. Adaptive pacing follows current acknowledged delivery rather than a historical peak; bounded short-request priority reduces waiting behind bulk writers. Eligible native multi-lane TCP peers negotiate Resume automatically: a retained application socket can reattach to another authenticated carrier within bounded grace (12s detached), with cumulative byte ACKs, bounded per-carrier outstanding data and fair FIFO; no process-restart recovery or guarantee of uninterrupted service. Older peers and resource-limited flows use classic forwarding. Live Analytics distinguishes recent/cumulative retransmissions, stage latency and Resume credit/recovery.
+- Native TCP tunnels with compatible peers automatically distribute connections across up to four authenticated carriers. Adaptive pacing follows current acknowledged delivery rather than a historical peak; bounded short-request priority reduces waiting behind bulk writers. Eligible native multi-lane TCP peers negotiate Resume automatically: a retained application socket can reattach to another authenticated carrier within bounded grace (12s detached), with cumulative byte ACKs, bounded per-carrier outstanding data and fair FIFO; no process-restart recovery or guarantee of uninterrupted service. Peers without selective support retain ordinary Resume v3 if compatible; legacy peers and resource-limited flows use classic forwarding. Live Analytics distinguishes recent/cumulative retransmissions, stage latency and Resume credit/recovery.
 - Resource-aware AUTO admission; measured RAM, CPU, descriptor and Linux TCP memory headroom. Bounded loopback buffers and pending stream setup protect the existing carriers without changing host sysctls. Optional per-direction shared TCP bandwidth limit.
 - Live analytics and sampled history for native tunnels, diagnostics, peer recovery and encrypted portable configuration backup (native/TUN/FRP).
 - Built-in stable-release update, verified offline installer and local binary rollback.

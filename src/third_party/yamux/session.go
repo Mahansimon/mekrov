@@ -90,6 +90,11 @@ type sendReady struct {
 	mu   sync.Mutex // Protects Body from unsafe reads.
 	Body []byte
 	Err  chan error
+	// Only native, pre-application SYN/ACK headers can be dropped if a
+	// cancelled operation has not begun writing. Never discard payload,
+	// a window-credit update, FIN or RST.
+	openCtx       context.Context
+	openAbandoned atomic.Bool
 }
 
 // newSession is used to construct a new session
@@ -300,6 +305,13 @@ func (s *Session) AcceptStreamWithContext(ctx context.Context) (*Stream, error) 
 			if s.config.ReleaseClosedSessionResources && s.IsClosed() {
 				return nil, s.shutdownErr
 			}
+			// A remote RST can retire a queued stream before the engine
+			// consumes acceptCh. Do not send an ACK/window update for a
+			// dead stream or hand it to application admission.
+			nativeAbort := s.config.ReleaseClosedSessionResources && s.config.IsolateStreamOpenTimeout
+			if nativeAbort && stream.retiredBeforeAccept() {
+				continue
+			}
 			ackCtx := ctx
 			cancel := func() {}
 			if s.config.IsolateStreamOpenTimeout && s.config.StreamOpenTimeout > 0 {
@@ -314,8 +326,27 @@ func (s *Session) AcceptStreamWithContext(ctx context.Context) (*Stream, error) 
 				}
 				ackCtx, cancel = context.WithTimeout(ctx, limit)
 			}
+			// A reset received while the ACK is queued/stalled must
+			// stop this abandoned accept's wait immediately. Retain the
+			// existing total ACK deadline for a genuinely live stream.
+			stopAbort := func() bool { return false }
+			if nativeAbort {
+				// The normal native ACK already has its own deadline/cancel.
+				// Only create a separate cancel when that deadline was disabled.
+				if s.config.StreamOpenTimeout <= 0 {
+					ackCtx, cancel = context.WithCancel(ctx)
+				}
+				stopAbort = context.AfterFunc(stream.writeCtx, cancel)
+				if stream.writeCtx.Err() != nil {
+					cancel()
+				}
+			}
 			err := stream.sendWindowUpdateContext(ackCtx)
+			stopAbort()
 			cancel()
+			if nativeAbort && stream.retiredBeforeAccept() {
+				continue
+			}
 			if err != nil {
 				if !s.config.IsolateStreamOpenTimeout {
 					return nil, err
@@ -522,6 +553,9 @@ func (s *Session) waitForSendErrContext(ctx context.Context, hdr header, body []
 	}()
 
 	ready := &sendReady{Hdr: hdr, Body: body, Err: errCh}
+	if s.config.ReleaseClosedSessionResources && s.config.IsolateStreamOpenTimeout && body == nil && hdr.MsgType() == typeWindowUpdate && (hdr.Flags() == flagSYN || hdr.Flags() == flagACK) {
+		ready.openCtx = ctx
+	}
 	select {
 	case s.sendQueue(hdr, len(body)) <- ready:
 	case <-ctx.Done():
@@ -556,12 +590,18 @@ func (s *Session) waitForSendErrContext(ctx context.Context, hdr header, body []
 	case err := <-errCh:
 		return err
 	case <-ctx.Done():
+		if ready.openCtx != nil {
+			ready.openAbandoned.Store(true)
+		}
 		bodyCopy()
 		return ctx.Err()
 	case <-s.shutdownCh:
 		bodyCopy()
 		return ErrSessionShutdown
 	case <-timer.C:
+		if ready.openCtx != nil {
+			ready.openAbandoned.Store(true)
+		}
 		bodyCopy()
 		return ErrConnectionWriteTimeout
 	}
@@ -605,7 +645,7 @@ func (s *Session) send() {
 	}
 }
 
-func (s *Session) nextReady(priorityRun *int) *sendReady {
+func (s *Session) nextReady(priorityRun, controlRun *int) *sendReady {
 	// Even a flood of valid short frames cannot starve the bulk queue.
 	if *priorityRun >= 8 {
 		select {
@@ -615,25 +655,46 @@ func (s *Session) nextReady(priorityRun *int) *sendReady {
 		default:
 		}
 	}
-	// Independent mux health and window credit always get first chance.
+	// Keep native interactive OPEN/RST frames from starving under a
+	// continuous flow of window-credit updates. Existing bulk fairness
+	// remains intact; at most four control frames before a ready
+	// interactive frame gets a turn, without changing FIFO class order.
+	if s.config.ReleaseClosedSessionResources && *controlRun >= 4 {
+		select {
+		case ready := <-s.interactiveCh:
+			*priorityRun++
+			*controlRun = 0
+			return ready
+		default:
+		}
+	}
+	// Independent mux health and window credit normally get first chance.
 	select {
 	case ready := <-s.controlCh:
 		*priorityRun++
+		if *controlRun < 4 {
+			*controlRun++
+		}
 		return ready
 	default:
 	}
 	select {
 	case ready := <-s.interactiveCh:
 		*priorityRun++
+		*controlRun = 0
 		return ready
 	default:
 	}
 	select {
 	case ready := <-s.controlCh:
 		*priorityRun++
+		if *controlRun < 4 {
+			*controlRun++
+		}
 		return ready
 	case ready := <-s.interactiveCh:
 		*priorityRun++
+		*controlRun = 0
 		return ready
 	case ready := <-s.sendCh:
 		*priorityRun = 0
@@ -646,16 +707,29 @@ func (s *Session) nextReady(priorityRun *int) *sendReady {
 func (s *Session) sendLoop() error {
 	defer close(s.sendDoneCh)
 	var frame bytes.Buffer
-	priorityRun := 0
+	priorityRun, controlRun := 0, 0
 	for {
 		select {
 		case <-s.shutdownCh:
 			return nil
 		default:
 		}
-		ready := s.nextReady(&priorityRun)
+		ready := s.nextReady(&priorityRun, &controlRun)
 		if ready == nil {
 			return nil
+		}
+		// An OPEN that expired while waiting in the bounded queue should
+		// not create a ghost stream at the peer after the link recovers.
+		// Once writing starts we finish the frame for wire integrity.
+		if ready.openCtx != nil {
+			err := ready.openCtx.Err()
+			if err == nil && ready.openAbandoned.Load() {
+				err = ErrConnectionWriteTimeout
+			}
+			if err != nil {
+				asyncSendErr(ready.Err, err)
+				continue
+			}
 		}
 		// One contiguous frame avoids a separate encrypted/TLS record and
 		// syscall for each 12-byte header. Header flags and data wire bytes

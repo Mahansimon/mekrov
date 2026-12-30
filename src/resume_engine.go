@@ -19,6 +19,7 @@ const (
 	opResumeCapability byte = 0xf0
 	opResumeAttach     byte = 0xf1
 	opResumeOpen       byte = 0xf2
+	opResumeSelective  byte = 0xf3
 	resumeVersion      byte = 3
 	resumeGrace             = 12 * time.Second
 	resumeWindow            = 512 * 1024
@@ -83,21 +84,23 @@ func (e *Engine) resumeCreditWaiting(current [tcpLaneCount]*link) bool {
 }
 
 type resumeEngine struct {
-	limit   int
-	changed chan struct{}
-	mu      sync.Mutex
-	epoch   [16]byte
-	state   *resumeState
-	budget  *rp.Budget
-	recover chan struct{}
-	setup   chan struct{}
-	closed  bool
+	limit          int
+	changed        chan struct{}
+	mu             sync.Mutex
+	epoch          [16]byte
+	state          *resumeState
+	budget         *rp.Budget
+	recover        chan struct{}
+	selectiveMoves atomic.Uint64
+	setup          chan struct{}
+	closed         bool
 }
 type resumeState struct {
-	group [16]byte
-	scope [32]byte
-	reg   *rp.Registry
-	seq   atomic.Uint64
+	group     [16]byte
+	scope     [32]byte
+	reg       *rp.Registry
+	seq       atomic.Uint64
+	selective atomic.Bool
 }
 
 // Live-only runtime counters, not a persisted analytics sample.
@@ -312,6 +315,9 @@ func (e *Engine) resumeProbe(ctx context.Context, l *link) {
 				copy(remote[:], answer[1:])
 				if remote != ([16]byte{}) && e.installResume(l, resumeScope(l.lane.Group, e.resume.epoch, remote)) {
 					cancel()
+					if l.lane.Index == 0 {
+						e.probeSelective(ctx, l)
+					}
 					return
 				}
 			} else if (err == nil && answer[0] != 0x7f) || errors.Is(err, io.EOF) {
@@ -357,6 +363,16 @@ func (e *Engine) resumeDispatch(s Stream, l *link, op byte, releaseHeader func()
 	}
 	state := e.resumeForLink(l)
 	if state == nil {
+		return
+	}
+	if op == opResumeSelective {
+		var req [1]byte
+		if _, err := io.ReadFull(s, req[:]); err != nil || req[0] != 1 {
+			return
+		}
+		state.reg.EnableSelectiveReplace()
+		state.selective.Store(true)
+		_ = writeAll(s, []byte{1})
 		return
 	}
 	var h [32]byte
@@ -536,6 +552,12 @@ func newResumeLane(e *Engine, l *link, s Stream) *resumeLane {
 	}
 	return &resumeLane{Stream: s, e: e, l: l, credit: credit}
 }
+func (s *resumeLane) ResumeLaneIndex() int {
+	if s.l == nil {
+		return -1
+	}
+	return int(s.l.lane.Index)
+}
 func (s *resumeLane) ResumeLaneCredit() *rp.LaneCredit { return s.credit }
 func (s *resumeLane) ResumeCarrierDone() <-chan struct{} {
 	if s.l == nil {
@@ -690,6 +712,7 @@ func (e *Engine) resumeRecoverOpen(ctx context.Context, state *resumeState) (Str
 	e.resume.mu.Lock()
 	var best *link
 	cost := int64(1 << 62)
+	bestQuality := 3
 	if e.resume.state == state && e.tcpGroup == state.group {
 		for _, l := range e.tcpLanes {
 			if l == nil || l.resumeScope != state.scope || !l.state().Online {
@@ -704,8 +727,9 @@ func (e *Engine) resumeRecoverOpen(ctx context.Context, state *resumeState) (Str
 			if y, ok := l.s.(*yamSession); ok {
 				n += int64(y.Session.NumStreams())
 			}
-			if n < cost {
-				best, cost = l, n
+			q := e.resumeRecoveryQuality(l, time.Now())
+			if q < bestQuality || (q == bestQuality && n < cost) {
+				best, cost, bestQuality = l, n, q
 			}
 		}
 	}
@@ -740,4 +764,107 @@ func (e *Engine) resumeRecoverOpen(ctx context.Context, state *resumeState) (Str
 		return nil, nil, false
 	}
 	return s, best, true
+}
+
+// The current Resume recovery route used to select by load alone.
+// Existing health observations must outrank stream count.
+func (e *Engine) resumeRecoveryQuality(l *link, now time.Time) int {
+	st := l.state()
+	if st.Error != "" {
+		return 2
+	}
+	elapsed := now.Sub(e.started)
+	if started := l.probeStarted.Load(); started > 0 && elapsed-time.Duration(started-1) > max(350*time.Millisecond, time.Duration(st.RTT*2*float64(time.Millisecond))) {
+		return 1
+	}
+	if at := l.kernelStallAt.Load(); at > 0 && elapsed-time.Duration(at-1) < 3*time.Second {
+		return 1
+	}
+	if w := l.peerWindow.Load(); w > 0 && w < 16*1024 && l.queuedTCP.Load() > 16*1024 {
+		return 1
+	}
+	if v, ok := freshProbeRTT(st); ok && v > max(800, st.RTT*1.6) {
+		return 1
+	}
+	return 0
+}
+
+// Experiment only: only the OPEN initiator may proactively pause a flow.
+// Two independent local signs of one stalled lane and a recently healthy
+// alternative are required. No entire carrier can be closed here.
+func (e *Engine) resumeSelectiveLoop() {
+	tick := time.NewTicker(400 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		select {
+		case <-e.ctx.Done():
+			return
+		case now := <-tick.C:
+			e.mu.Lock()
+			e.resume.mu.Lock()
+			state := e.resume.state
+			var suspect *link
+			healthy := 0
+			if state != nil && state.selective.Load() && !e.resume.closed && state.group == e.tcpGroup {
+				for _, l := range e.tcpLanes {
+					if l == nil || l.resumeScope != state.scope || !l.state().Online {
+						continue
+					}
+					select {
+					case <-l.s.Done():
+						continue
+					default:
+					}
+					st := l.state()
+					elapsed := now.Sub(e.started)
+					started, last := l.probeStarted.Load(), l.lastInbound.Load()
+					age := elapsed - time.Duration(started-1)
+					if started > 0 && age >= 1200*time.Millisecond && last > 0 && elapsed-time.Duration(last-1) >= 900*time.Millisecond {
+						if suspect == nil {
+							suspect = l
+						}
+						continue
+					}
+					if v, ok := freshProbeRTT(st); ok && v < 450 && e.resumeRecoveryQuality(l, now) == 0 {
+						healthy++
+					}
+				}
+			}
+			e.resume.mu.Unlock()
+			e.mu.Unlock()
+			if suspect == nil || healthy < 2 || state == nil {
+				continue
+			}
+			// One small batch per tick. The previously paused flow is never selected twice.
+			n := state.reg.PauseActiveLane(int(suspect.lane.Index), now, 4)
+			if n > 0 {
+				e.resume.selectiveMoves.Add(uint64(n))
+			}
+		}
+	}
+}
+
+// Keep Resume v3 unchanged for older binaries. The disposable feature
+// probe is accepted only after normal authenticated Resume negotiation.
+// An old peer closes this unknown operation; it never enables migration.
+func (e *Engine) probeSelective(ctx context.Context, l *link) {
+	state := e.resumeForLink(l)
+	if state == nil || state.selective.Load() {
+		return
+	}
+	pc, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	st, err := l.s.Open(pc)
+	if err != nil {
+		return
+	}
+	defer st.Close()
+	st.SetDeadline(time.Now().Add(2 * time.Second))
+	if err = writeAll(st, []byte{opResumeSelective, 1}); err != nil {
+		return
+	}
+	var reply [1]byte
+	if _, err = io.ReadFull(st, reply[:]); err == nil && reply[0] == 1 && e.resumeStillCurrent(state) {
+		state.selective.Store(true)
+	}
 }

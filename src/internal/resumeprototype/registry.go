@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -35,6 +36,7 @@ type Registry struct {
 	entries      map[uint64]*registryEntry
 	reservations map[*Reservation]bool
 	closed       bool
+	allowReplace atomic.Bool
 	wg           sync.WaitGroup
 }
 type registryEntry struct {
@@ -42,6 +44,8 @@ type registryEntry struct {
 	flow       *Flow
 	generation uint64
 	attached   bool
+	cancel     context.CancelFunc
+	retired    chan struct{}
 }
 type Reservation struct {
 	r       *Registry
@@ -55,7 +59,9 @@ func NewRegistry(scope [32]byte, max int, b *Budget, window int, grace time.Dura
 }
 func NewRegistryWithHooks(scope [32]byte, max int, b *Budget, window int, grace time.Duration, h Hooks) *Registry {
 	ctx, cancel := context.WithCancel(context.Background())
-	return &Registry{hooks: h, scope: scope, max: max, budget: b, window: window, grace: grace, ctx: ctx, cancel: cancel, entries: make(map[uint64]*registryEntry), reservations: make(map[*Reservation]bool)}
+	r := &Registry{hooks: h, scope: scope, max: max, budget: b, window: window, grace: grace, ctx: ctx, cancel: cancel, entries: make(map[uint64]*registryEntry), reservations: make(map[*Reservation]bool)}
+	r.allowReplace.Store(h.AllowReplace)
+	return r
 }
 func NewBinding(scope [32]byte, seq uint64) (Binding, error) {
 	id := Binding{Scope: scope}
@@ -200,38 +206,112 @@ func (r *Registry) Attach(ctx context.Context, id Binding, seq, generation uint6
 	return r.AttachReady(ctx, id, seq, generation, l, nil)
 }
 func (r *Registry) AttachReady(ctx context.Context, id Binding, seq, generation uint64, l io.ReadWriteCloser, ready func(error) error) error {
-	r.mu.Lock()
-	entry := r.entries[seq]
-	var err error
-	switch {
-	case r.closed || entry == nil || entry.id != id || entry.flow == nil:
-		err = ErrBinding
-	case entry.attached:
-		err = ErrBusy
-	case generation == 0 || generation <= entry.generation:
-		err = ErrReplay
-	}
-	if err != nil {
-		r.mu.Unlock()
-		if ready != nil {
-			_ = ready(err)
+	// Experimental: a higher authenticated generation may ask an old
+	// attachment to retire, but cannot start new workers until both old
+	// workers have stopped. Never close the application socket to migrate.
+	for {
+		r.mu.Lock()
+		entry := r.entries[seq]
+		var err error
+		switch {
+		case r.closed || entry == nil || entry.id != id || entry.flow == nil:
+			err = ErrBinding
+		case entry.attached:
+			err = ErrBusy
+			if r.allowReplace.Load() && generation > entry.generation && entry.cancel != nil {
+				cancel, retired := entry.cancel, entry.retired
+				r.mu.Unlock()
+				cancel()
+				timer := time.NewTimer(500 * time.Millisecond)
+				select {
+				case <-retired:
+					timer.Stop()
+					continue
+				case <-ctx.Done():
+					timer.Stop()
+				case <-timer.C:
+				}
+				if ready != nil {
+					_ = ready(ErrBusy)
+				}
+				l.Close()
+				return ErrBusy
+			}
+		case generation == 0 || generation <= entry.generation:
+			err = ErrReplay
 		}
-		l.Close()
-		return err
-	}
-	entry.generation = generation
-	entry.attached = true
-	f := entry.flow
-	r.wg.Add(1)
-	r.mu.Unlock()
-	defer func() { r.mu.Lock(); entry.attached = false; r.mu.Unlock(); r.wg.Done() }()
-	if ready != nil {
-		if err := ready(nil); err != nil {
+		if err != nil {
+			r.mu.Unlock()
+			if ready != nil {
+				_ = ready(err)
+			}
 			l.Close()
 			return err
 		}
+		attachmentCtx, cancel := context.WithCancel(ctx)
+		entry.generation = generation
+		entry.attached = true
+		entry.cancel = cancel
+		entry.retired = make(chan struct{})
+		f := entry.flow
+		r.wg.Add(1)
+		r.mu.Unlock()
+		defer func() {
+			cancel()
+			r.mu.Lock()
+			entry.attached = false
+			entry.cancel = nil
+			close(entry.retired)
+			entry.retired = nil
+			r.mu.Unlock()
+			r.wg.Done()
+		}()
+		if ready != nil {
+			if err := ready(nil); err != nil {
+				l.Close()
+				return err
+			}
+		}
+		return f.RunLane(attachmentCtx, id, l)
 	}
-	return f.RunLane(ctx, id, l)
+}
+
+// Pause at most limit recently active attachments on the named carrier.
+// Does not close their local TCP sockets or create replacement backend dials.
+func (r *Registry) PauseActiveLane(lane int, now time.Time, limit int) int {
+	if limit <= 0 {
+		return 0
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.closed {
+		return 0
+	}
+	n := 0
+	for _, entry := range r.entries {
+		if !entry.attached || entry.cancel == nil || entry.flow == nil {
+			continue
+		}
+		f := entry.flow
+		f.mu.Lock()
+		l, ok := f.lane.(interface{ ResumeLaneIndex() int })
+		age := now.Sub(f.rxLastAt)
+		eligible := ok && l.ResumeLaneIndex() == lane && f.running && !f.closing && !f.txFin && !f.rxFin && !f.selectivePaused &&
+			((f.rx >= 16*1024 && age >= time.Second && age <= 4*time.Second) ||
+				(f.txRead > f.txAck && now.Sub(f.lastProgress) >= time.Second && now.Sub(f.lastProgress) <= 4*time.Second))
+		if eligible {
+			f.selectivePaused = true
+		}
+		f.mu.Unlock()
+		if eligible {
+			entry.cancel()
+			n++
+			if n >= limit {
+				break
+			}
+		}
+	}
+	return n
 }
 func (r *Registry) Close() {
 	r.mu.Lock()
@@ -257,3 +337,5 @@ func (r *Registry) Close() {
 	}
 	r.wg.Wait()
 }
+
+func (r *Registry) EnableSelectiveReplace() { r.allowReplace.Store(true) }

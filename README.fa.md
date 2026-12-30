@@ -15,7 +15,7 @@
 </div>
 
 ```bash
-curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https://github.com/Mahansimon/mekrov/releases/download/v0.2.14/Mekrov-0.2.14.sh -o mekrov.sh && echo '2c2dc7693fb19a59897fb529f04194b06f1da0b20421b0c9ceee703f30908aaf  mekrov.sh' | sha256sum -c - && sudo bash mekrov.sh
+curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https://github.com/Mahansimon/mekrov/releases/download/v0.2.15/Mekrov-0.2.15.sh -o mekrov.sh && echo 'a14aa30af21619262e6b19fb04f7b552475df98ab2c4774f560b5565b84e5b1e  mekrov.sh' | sha256sum -c - && sudo bash mekrov.sh
 ```
 
 <div dir="rtl">
@@ -25,19 +25,21 @@ curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https
 </div>
 
 ```bash
-curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https://github.com/Mahansimon/mekrov/releases/download/v0.2.14/Mekrov-0.2.14-arm64.sh -o mekrov.sh && echo 'eaa0761a9142924b13dd833e6ccf345771688c76c3badfdc1d6cf48223704594  mekrov.sh' | sha256sum -c - && sudo bash mekrov.sh
+curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https://github.com/Mahansimon/mekrov/releases/download/v0.2.15/Mekrov-0.2.15-arm64.sh -o mekrov.sh && echo '407c5fe05024e5838965b51bb8c299d45ca90c7420de7edb86af1442400c590a  mekrov.sh' | sha256sum -c - && sudo bash mekrov.sh
 ```
 
 <div dir="rtl">
 
 از نسخه 0.2.12 بررسی امضای مستقل Ed25519 آپدیت‌های آنلاین به‌طور خودکار انجام می‌شود. در نصب نخست یا ارتقا از نسخه‌های قدیمی، هش/کلید عمومی را از مسیر قابل‌اعتماد مستقل بررسی کنید. [راهنمای امنیت و مهاجرت](docs/SECURITY-UPDATE.md)
 
+**نسخه ۰٫۲٫۱۵:** بازیابی انتخابی جریان‌های گرفتار روی یک کانال، بدون ری‌استارت کل کانال؛ فقط در صورت پشتیبانی هر دو سمت فعال می‌شود. تنظیمات قبلی و AUTO محفوظ‌اند؛ هر دو سرور را به‌روز و سپس تانل موردنظر را ری‌استارت کنید. [نتایج آزمایشگاهی](docs/SELECTIVE-RESUME-REVIEW.md).
+
 ## نصب آفلاین
 
 فقط فایل مناسب معماری سرور را دانلود و منتقل کنید؛ همه اجزا داخل آن هستند و نیازی به دانلود پکیج در زمان نصب نیست.
 
-- [x86_64](https://github.com/Mahansimon/mekrov/releases/download/v0.2.14/Mekrov-0.2.14.sh): `sudo bash Mekrov-0.2.14.sh`
-- [ARM64](https://github.com/Mahansimon/mekrov/releases/download/v0.2.14/Mekrov-0.2.14-arm64.sh): `sudo bash Mekrov-0.2.14-arm64.sh`
+- [x86_64](https://github.com/Mahansimon/mekrov/releases/download/v0.2.15/Mekrov-0.2.15.sh): `sudo bash Mekrov-0.2.15.sh`
+- [ARM64](https://github.com/Mahansimon/mekrov/releases/download/v0.2.15/Mekrov-0.2.15-arm64.sh): `sudo bash Mekrov-0.2.15-arm64.sh`
 
 ARM سی‌ودوبیتی پشتیبانی نمی‌شود. سیستم باید ابزارهای پایه لینوکس و systemd را داشته باشد.
 
