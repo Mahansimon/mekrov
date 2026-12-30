@@ -142,7 +142,7 @@ func (r *Registry) releaseReservation(t *Reservation) {
 			delete(r.entries, t.seq)
 		}
 		r.used--
-		r.budget.release(r.hooks.scratchCharge())
+		r.budget.releaseScratch(r.hooks.scratchCharge())
 	}
 }
 func (t *Reservation) Release() { r := t.r; r.mu.Lock(); r.releaseReservation(t); r.mu.Unlock() }
@@ -169,14 +169,14 @@ func (t *Reservation) Commit(dial func(context.Context) (net.Conn, error)) (*Flo
 	defer r.wg.Done()
 	conn, err := dial(r.ctx)
 	if err != nil {
-		r.budget.release(r.hooks.scratchCharge())
+		r.budget.releaseScratch(r.hooks.scratchCharge())
 		r.releaseEntry(t.seq)
 		return nil, err
 	}
 	f, err := newFlowReserved(conn, t.id, r.budget, r.window, r.grace, r.hooks)
 	if err != nil {
 		conn.Close()
-		r.budget.release(r.hooks.scratchCharge())
+		r.budget.releaseScratch(r.hooks.scratchCharge())
 		r.releaseEntry(t.seq)
 		return nil, err
 	}

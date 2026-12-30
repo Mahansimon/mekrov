@@ -34,6 +34,23 @@ func resumeCreditLimit(rate float64) int {
 	}
 	return min(1024*1024, max(128*1024, int(rate*12500)))
 }
+
+// More frequent cumulative ACKs release the existing bounded flight credit
+// faster on a proven active high-rate receiving path, instead of enlarging
+// the amount of outstanding data. Revert to the established low-rate policy
+// as soon as delivery or probe conditions deteriorate.
+func nativeResumeAckPolicy(receivedKbps, probeMS int64, healthy bool) (int, time.Duration) {
+	if healthy && receivedKbps >= 45000 && probeMS > 0 && probeMS <= 150 {
+		return 64 * 1024, 80 * time.Millisecond
+	}
+	return 128 * 1024, 200 * time.Millisecond
+}
+func (e *Engine) resumeAckPolicy() (int, time.Duration) {
+	if e.autoSend == nil {
+		return nativeResumeAckPolicy(0, 0, false)
+	}
+	return nativeResumeAckPolicy(e.autoSend.receivedKbps.Load(), e.autoSend.probeMs.Load(), e.autoSend.fastAckPath.Load())
+}
 func resumeRegistryLimit(c Config) int {
 	if capacityMode(c) == "auto" {
 		return 4096
@@ -279,7 +296,7 @@ func (e *Engine) installResume(l *link, scope [32]byte) bool {
 	if e.autoSend != nil {
 		pacer = e.autoSend
 	}
-	hooks := rp.Hooks{PaceClassControl: pacer.waitResumeInterruptible, InteractiveTail: true, AckBatch: 128 * 1024, AckDelay: 200 * time.Millisecond, BulkBatch: 4, BulkWireLimit: muxFramePayload, Piggyback: true, Acked: func(n int) { tx.Add(uint64(n)) }, Received: func(n int) { rx.Add(uint64(n)) }, AutoComplete: true, HalfIdle: tcpHalfCloseIdle}
+	hooks := rp.Hooks{PaceClassControl: pacer.waitResumeInterruptible, InteractiveTail: true, AdaptiveReplayWindow: true, AckBatch: 128 * 1024, AckDelay: 200 * time.Millisecond, AckPolicy: e.resumeAckPolicy, BulkBatch: 4, BulkWireLimit: muxFramePayload, Piggyback: true, Acked: func(n int) { tx.Add(uint64(n)) }, Received: func(n int) { rx.Add(uint64(n)) }, AutoComplete: true, HalfIdle: tcpHalfCloseIdle}
 	state := &resumeState{group: l.lane.Group, scope: scope, reg: rp.NewRegistryWithHooks(scope, resumeRegistryLimit(e.c), r.budget, resumeWindow, resumeGrace, hooks)}
 	r.state = state
 	l.resumeCredit = rp.NewLaneCredit(e.currentResumeCreditLimit(), 16*1024)

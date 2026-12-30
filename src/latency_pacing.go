@@ -289,6 +289,8 @@ func (e *Engine) latencyPacingLoop() {
 	controller := latencyController{}
 	lastAt := time.Now()
 	last := uint64(0)
+	lastRx := uint64(0)
+	ackGood, ackCooldown := 0, 0
 	lastACK := map[*link]uint64{}
 	for {
 		select {
@@ -304,11 +306,20 @@ func (e *Engine) latencyPacingLoop() {
 				continue
 			}
 			appRate := float64(bytes-last) * 8 / 1e6 / elapsed
+			// Independently observe payload delivered in the opposite direction.
+			// This is local application delivery, not a claimed physical capacity.
+			rx := e.up.Load()
+			if e.listenerSide() {
+				rx = e.down.Load()
+			}
+			e.autoSend.receivedKbps.Store(int64(float64(rx-lastRx) * 8 / 1000 / elapsed))
+			lastRx = rx
 			last, lastAt = bytes, now
 			e.mu.Lock()
 			current := e.tcpLanes
 			e.mu.Unlock()
 			var probeRTTs []float64
+			ackProbeGood := true
 			var failed, lanes, ackSamples, pendingSlow, clearPaths, stalledPaths int
 			var acked, notsent uint64
 			nextACK := map[*link]uint64{}
@@ -317,6 +328,13 @@ func (e *Engine) latencyPacingLoop() {
 					continue
 				}
 				state := l.state()
+				elapsedNS := now.Sub(e.started)
+				if last := l.lastInbound.Load(); last <= 0 || elapsedNS-time.Duration(last-1) > 500*time.Millisecond {
+					ackProbeGood = false
+				}
+				if started := l.probeStarted.Load(); started > 0 && elapsedNS-time.Duration(started-1) > max(180*time.Millisecond, time.Duration(state.RTT*1.5*float64(time.Millisecond))) {
+					ackProbeGood = false
+				}
 				if !state.Online {
 					continue
 				}
@@ -337,6 +355,9 @@ func (e *Engine) latencyPacingLoop() {
 				}
 				if hasRTT {
 					probeRTTs = append(probeRTTs, rtt)
+				}
+				if !hasRTT || rtt > 150 {
+					ackProbeGood = false
 				}
 				if path, ok := carrierTCPSample(l.s); ok {
 					notsent += uint64(path.notsent)
@@ -386,6 +407,20 @@ func (e *Engine) latencyPacingLoop() {
 				delivered = 0
 			}
 			cap := controller.stepPathObserved(latency, delivered, failed, lanes, demand, earlyQueue, pathClear)
+			// ACK speedup is restricted to a sustained, healthy *whole* four-carrier group.
+			// One slow lane must veto, even if the median probe remains low.
+			ackHealthy := lanes == tcpLaneCount && failed == 0 && pendingSlow == 0 && stalledPaths == 0 && ackSamples == lanes && clearPaths == lanes && len(probeRTTs) == lanes && ackProbeGood && notsent <= 128*1024
+			if !ackHealthy {
+				ackGood = 0
+				ackCooldown = 6
+				e.autoSend.fastAckPath.Store(false)
+			} else {
+				if ackCooldown > 0 {
+					ackCooldown--
+				}
+				ackGood++
+				e.autoSend.fastAckPath.Store(ackGood >= 3 && ackCooldown == 0)
+			}
 			e.autoSend.pathClear.Store(pathClear)
 			e.autoSend.probeMs.Store(int64(latency))
 			e.autoSend.trialBase.Store(int64(math.Ceil(controller.probeBase)))

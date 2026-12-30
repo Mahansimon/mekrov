@@ -9,6 +9,7 @@ import (
 	"io"
 	"net"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -31,16 +32,31 @@ type Binding struct {
 type Budget struct {
 	mu              sync.Mutex
 	max, used, peak int
+	replay          int
+	pressured       atomic.Bool
 	changed         chan struct{}
 }
 
 func NewBudget(max int) *Budget { return &Budget{max: max, changed: make(chan struct{})} }
-func (b *Budget) notify()       { close(b.changed); b.changed = make(chan struct{}) }
+
+// Future buffering is reduced when shared replay memory approaches saturation.
+// Hysteresis avoids repeatedly changing the queue limit.
+func (b *Budget) updatePressureLocked() {
+	// Scratch alone must not throttle one active download among many idle flows.
+	if b.used >= b.max*3/4 && b.replay >= min(8*1024*1024, b.max/8) {
+		b.pressured.Store(true)
+	} else if b.used <= b.max*2/3 || b.replay <= min(4*1024*1024, b.max/16) {
+		b.pressured.Store(false)
+	}
+}
+func (b *Budget) notify() { close(b.changed); b.changed = make(chan struct{}) }
 func (b *Budget) reserve(ctx context.Context, n int, wait bool) bool {
 	for {
 		b.mu.Lock()
 		if n <= b.max-b.used {
 			b.used += n
+			b.replay += n
+			b.updatePressureLocked()
 			if b.used > b.peak {
 				b.peak = b.used
 			}
@@ -69,12 +85,22 @@ func (b *Budget) admit(charge int) bool {
 		return false
 	}
 	b.used += charge
+	b.updatePressureLocked()
 	if b.used > b.peak {
 		b.peak = b.used
 	}
 	return true
 }
-func (b *Budget) release(n int)           { b.mu.Lock(); defer b.mu.Unlock(); b.used -= n; b.notify() }
+func (b *Budget) release(n int)        { b.releaseParts(n, 0) }
+func (b *Budget) releaseScratch(n int) { b.releaseParts(0, n) }
+func (b *Budget) releaseParts(replay, scratch int) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.used -= replay + scratch
+	b.replay -= replay
+	b.updatePressureLocked()
+	b.notify()
+}
 func (b *Budget) Stats() (used, peak int) { b.mu.Lock(); defer b.mu.Unlock(); return b.used, b.peak }
 
 type segment struct {
@@ -85,22 +111,30 @@ type segment struct {
 // Hooks account only unique committed bytes and pace each transmitted DATA
 // frame (including a replay), without touching application flow identity.
 type Hooks struct {
-	Pace             func(context.Context, int) error
-	PaceControl      func(context.Context, int, <-chan struct{}, time.Time) (bool, error)
-	PaceClassControl func(context.Context, int, bool, <-chan struct{}, time.Time) (bool, error)
-	AckBatch         int
-	AckDelay         time.Duration
-	BulkBatch        int
-	BulkWireLimit    int
-	InteractiveTail  bool // native opt-in: bounded initial response may use short credit
-	Piggyback        bool
-	Acked            func(int)
-	Received         func(int)
-	AutoComplete     bool
-	AllowReplace     bool
-	HalfIdle         time.Duration
+	Pace                 func(context.Context, int) error
+	PaceControl          func(context.Context, int, <-chan struct{}, time.Time) (bool, error)
+	PaceClassControl     func(context.Context, int, bool, <-chan struct{}, time.Time) (bool, error)
+	AckBatch             int
+	AckDelay             time.Duration
+	AckPolicy            func() (int, time.Duration) // optional local ACK granularity; no wire change
+	BulkBatch            int
+	BulkWireLimit        int
+	AdaptiveReplayWindow bool // native opt-in: bounded future buffering under shared budget pressure
+	InteractiveTail      bool // native opt-in: bounded initial response may use short credit
+	Piggyback            bool
+	Acked                func(int)
+	Received             func(int)
+	AutoComplete         bool
+	AllowReplace         bool
+	HalfIdle             time.Duration
 }
 
+func (h Hooks) ackPolicy() (int, time.Duration) {
+	if h.AckPolicy != nil {
+		return h.AckPolicy()
+	}
+	return h.AckBatch, h.AckDelay
+}
 func (h Hooks) scratchCharge() int {
 	if h.AutoComplete {
 		extra := 0
@@ -236,7 +270,7 @@ func (f *Flow) watch() {
 			n := len(f.queue) * Block
 			f.queue = nil
 			f.mu.Unlock()
-			f.budget.release(f.charge + n)
+			f.budget.releaseParts(n, f.charge)
 			close(f.done)
 			return
 		}
@@ -254,7 +288,11 @@ func (f *Flow) source() {
 			f.mu.Unlock()
 			return
 		}
-		if len(f.queue)*Block >= f.window {
+		window := f.window
+		if f.hooks.AdaptiveReplayWindow && f.budget.pressured.Load() {
+			window = min(window, 128*1024)
+		}
+		if len(f.queue)*Block >= window {
 			c := f.changed
 			f.mu.Unlock()
 			<-c
@@ -372,7 +410,8 @@ func (f *Flow) notifyControl() {
 	if first {
 		f.pendingSince = time.Now()
 	}
-	if first || f.rxFin != f.reportedFin || f.hooks.AckBatch <= 0 || f.rx-f.reportedAck >= uint64(f.hooks.AckBatch) {
+	batch, _ := f.hooks.ackPolicy()
+	if first || f.rxFin != f.reportedFin || batch <= 0 || f.rx-f.reportedAck >= uint64(batch) {
 		close(f.control)
 		f.control = make(chan struct{})
 	}
@@ -512,12 +551,13 @@ func (f *Flow) send(ctx context.Context, l io.ReadWriteCloser, first bool) error
 		}
 		rx, rxFin := f.rx, f.rxFin
 		pending := lastAck != rx || lastFin != rxFin
+		ackBatch, ackDelay := f.hooks.ackPolicy()
 		var due time.Time
-		if pending && !f.pendingSince.IsZero() && f.hooks.AckDelay > 0 {
-			due = f.pendingSince.Add(f.hooks.AckDelay)
+		if pending && !f.pendingSince.IsZero() && ackDelay > 0 {
+			due = f.pendingSince.Add(ackDelay)
 		}
 		urgent := !ackSent || lastFin != rxFin
-		wantAck := urgent || (pending && (f.hooks.AckBatch <= 0 || rx-lastAck >= uint64(f.hooks.AckBatch) || due.IsZero() || !time.Now().Before(due)))
+		wantAck := urgent || (pending && (ackBatch <= 0 || rx-lastAck >= uint64(ackBatch) || due.IsZero() || !time.Now().Before(due)))
 		if next < f.txAck {
 			next = f.txAck
 		}
@@ -611,7 +651,7 @@ func (f *Flow) send(ctx context.Context, l io.ReadWriteCloser, first bool) error
 				ackDue = time.Now().Add(10 * time.Millisecond)
 			}
 			if preferData && wantAck && !piggy {
-				ackDue = due.Add(f.hooks.AckDelay)
+				ackDue = due.Add(ackDelay)
 				control = nil
 			}
 			interrupted := func() {
