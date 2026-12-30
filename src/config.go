@@ -27,7 +27,7 @@ import (
 	"time"
 )
 
-const version = "0.2.17"
+const version = "0.2.18"
 const maxStreams = 2048
 const defaultMaxStreams = 1024
 

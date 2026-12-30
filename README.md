@@ -14,22 +14,24 @@ Linux x86_64 (amd64) or aarch64 (ARM64) · systemd. Check your server with `unam
 
 **Online · x86_64**
 ```bash
-curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https://github.com/Mahansimon/mekrov/releases/download/v0.2.17/Mekrov-0.2.17.sh -o mekrov.sh && echo '8affaee58694e09f8c2b8d8e9e6116fe695616f367176abb259b5c83ac2b518e  mekrov.sh' | sha256sum -c - && sudo bash mekrov.sh
+curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https://github.com/Mahansimon/mekrov/releases/download/v0.2.18/Mekrov-0.2.18.sh -o mekrov.sh && echo '391b5a313497313f42e66b246e1a4c6489102e5bb9e93f3154570251db46a2a1  mekrov.sh' | sha256sum -c - && sudo bash mekrov.sh
 ```
 
 **Online · ARM64**
 ```bash
-curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https://github.com/Mahansimon/mekrov/releases/download/v0.2.17/Mekrov-0.2.17-arm64.sh -o mekrov.sh && echo '1eeeb861780fb50aaab1d3316c56657f5bd5184a5e259ff9a0fdba3001eb471f  mekrov.sh' | sha256sum -c - && sudo bash mekrov.sh
+curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https://github.com/Mahansimon/mekrov/releases/download/v0.2.18/Mekrov-0.2.18-arm64.sh -o mekrov.sh && echo '6e2e740431fd4aeff021556da3943b51fb2d3e00cd905b527c25009132327a3b  mekrov.sh' | sha256sum -c - && sudo bash mekrov.sh
 ```
 
 **Offline:** download one matching file, transfer it to the server and run:
 
-- x86_64: [Mekrov-0.2.17.sh](https://github.com/Mahansimon/mekrov/releases/download/v0.2.17/Mekrov-0.2.17.sh) — `sudo bash Mekrov-0.2.17.sh`
-- ARM64: [Mekrov-0.2.17-arm64.sh](https://github.com/Mahansimon/mekrov/releases/download/v0.2.17/Mekrov-0.2.17-arm64.sh) — `sudo bash Mekrov-0.2.17-arm64.sh`
+- x86_64: [Mekrov-0.2.18.sh](https://github.com/Mahansimon/mekrov/releases/download/v0.2.18/Mekrov-0.2.18.sh) — `sudo bash Mekrov-0.2.18.sh`
+- ARM64: [Mekrov-0.2.18-arm64.sh](https://github.com/Mahansimon/mekrov/releases/download/v0.2.18/Mekrov-0.2.18-arm64.sh) — `sudo bash Mekrov-0.2.18-arm64.sh`
 
 All components are bundled; installation requires no network download on a Linux host with the standard system utilities and systemd. 32-bit ARM is not supported.
 
 To open Mekrov again: `sudo mekrov`.
+
+**0.2.18:** prevent CPU-intensive wait loops during carrier shutdown while preserving buffered payload and existing AUTO/Resume optimizations. [Controlled outage tests](docs/SHUTDOWN-REVIEW-0218.md).
 
 **0.2.17:** adaptive Resume acknowledgments on healthy high-throughput paths and bounded replay-memory pressure control; previous latency protection and AUTO remain unchanged. [Controlled tests](docs/SPEED-REVIEW-0217.md).
 

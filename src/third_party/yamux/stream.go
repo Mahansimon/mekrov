@@ -158,6 +158,14 @@ START:
 	// If there is no data available, block
 	s.recvLock.Lock()
 	if s.recvBuf == nil || s.recvBuf.Len() == 0 {
+		// All receive frames have completed before recvDoneCh closes.
+		// Never spin on shutdownCh while Session.Close is retiring streams.
+		select {
+		case <-s.session.recvDoneCh:
+			s.recvLock.Unlock()
+			return 0, io.EOF
+		default:
+		}
 		s.recvLock.Unlock()
 		goto WAIT
 	}
@@ -183,7 +191,7 @@ WAIT:
 		timeout = timer.C
 	}
 	select {
-	case <-s.session.shutdownCh:
+	case <-s.session.recvDoneCh:
 	case <-s.recvNotifyCh:
 	case <-timeout:
 		return 0, ErrTimeout
@@ -304,6 +312,10 @@ WAIT:
 	}
 	select {
 	case <-s.session.shutdownCh:
+		if timer != nil {
+			timer.Stop()
+		}
+		return 0, ErrSessionShutdown
 	case <-s.sendNotifyCh:
 	case <-timeout:
 		return 0, ErrTimeout

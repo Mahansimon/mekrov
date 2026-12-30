@@ -15,7 +15,7 @@
 </div>
 
 ```bash
-curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https://github.com/Mahansimon/mekrov/releases/download/v0.2.17/Mekrov-0.2.17.sh -o mekrov.sh && echo '8affaee58694e09f8c2b8d8e9e6116fe695616f367176abb259b5c83ac2b518e  mekrov.sh' | sha256sum -c - && sudo bash mekrov.sh
+curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https://github.com/Mahansimon/mekrov/releases/download/v0.2.18/Mekrov-0.2.18.sh -o mekrov.sh && echo '391b5a313497313f42e66b246e1a4c6489102e5bb9e93f3154570251db46a2a1  mekrov.sh' | sha256sum -c - && sudo bash mekrov.sh
 ```
 
 <div dir="rtl">
@@ -25,7 +25,7 @@ curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https
 </div>
 
 ```bash
-curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https://github.com/Mahansimon/mekrov/releases/download/v0.2.17/Mekrov-0.2.17-arm64.sh -o mekrov.sh && echo '1eeeb861780fb50aaab1d3316c56657f5bd5184a5e259ff9a0fdba3001eb471f  mekrov.sh' | sha256sum -c - && sudo bash mekrov.sh
+curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https://github.com/Mahansimon/mekrov/releases/download/v0.2.18/Mekrov-0.2.18-arm64.sh -o mekrov.sh && echo '6e2e740431fd4aeff021556da3943b51fb2d3e00cd905b527c25009132327a3b  mekrov.sh' | sha256sum -c - && sudo bash mekrov.sh
 ```
 
 <div dir="rtl">
@@ -38,8 +38,10 @@ curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https
 
 فقط فایل مناسب معماری سرور را دانلود و منتقل کنید؛ همه اجزا داخل آن هستند و نیازی به دانلود پکیج در زمان نصب نیست.
 
-- [x86_64](https://github.com/Mahansimon/mekrov/releases/download/v0.2.17/Mekrov-0.2.17.sh): `sudo bash Mekrov-0.2.17.sh`
-- [ARM64](https://github.com/Mahansimon/mekrov/releases/download/v0.2.17/Mekrov-0.2.17-arm64.sh): `sudo bash Mekrov-0.2.17-arm64.sh`
+- [x86_64](https://github.com/Mahansimon/mekrov/releases/download/v0.2.18/Mekrov-0.2.18.sh): `sudo bash Mekrov-0.2.18.sh`
+- [ARM64](https://github.com/Mahansimon/mekrov/releases/download/v0.2.18/Mekrov-0.2.18-arm64.sh): `sudo bash Mekrov-0.2.18-arm64.sh`
+
+**۰٫۲٫۱۸:** رفع حلقهٔ انتظار پرمصرف هنگام قطع کانال، بدون تغییر AUTO و Resume یا اصلاحات سرعت و پینگ. [آزمایش قطعی](docs/SHUTDOWN-REVIEW-0218.md).
 
 **۰٫۲٫۱۷:** بهبود تأیید دریافت Resume در مسیر سالم و مدیریت محدود فشار حافظه؛ حفظ اصلاح پینگ و AUTO. [نتایج آزمایش کنترل‌شده](docs/SPEED-REVIEW-0217.md).
 
