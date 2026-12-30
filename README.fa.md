@@ -15,7 +15,7 @@
 </div>
 
 ```bash
-curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https://github.com/Mahansimon/mekrov/releases/download/v0.2.15/Mekrov-0.2.15.sh -o mekrov.sh && echo 'a14aa30af21619262e6b19fb04f7b552475df98ab2c4774f560b5565b84e5b1e  mekrov.sh' | sha256sum -c - && sudo bash mekrov.sh
+curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https://github.com/Mahansimon/mekrov/releases/download/v0.2.16/Mekrov-0.2.16.sh -o mekrov.sh && echo 'c5f8da59400379ee912b0f66632a0e56dacd15918ab94c819231663e197e680e  mekrov.sh' | sha256sum -c - && sudo bash mekrov.sh
 ```
 
 <div dir="rtl">
@@ -25,7 +25,7 @@ curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https
 </div>
 
 ```bash
-curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https://github.com/Mahansimon/mekrov/releases/download/v0.2.15/Mekrov-0.2.15-arm64.sh -o mekrov.sh && echo '407c5fe05024e5838965b51bb8c299d45ca90c7420de7edb86af1442400c590a  mekrov.sh' | sha256sum -c - && sudo bash mekrov.sh
+curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https://github.com/Mahansimon/mekrov/releases/download/v0.2.16/Mekrov-0.2.16-arm64.sh -o mekrov.sh && echo '463462ddf7e36a640908528cc8137f05559635d8e9e1b97f09ecf88f68d553ee  mekrov.sh' | sha256sum -c - && sudo bash mekrov.sh
 ```
 
 <div dir="rtl">
@@ -38,8 +38,10 @@ curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https
 
 فقط فایل مناسب معماری سرور را دانلود و منتقل کنید؛ همه اجزا داخل آن هستند و نیازی به دانلود پکیج در زمان نصب نیست.
 
-- [x86_64](https://github.com/Mahansimon/mekrov/releases/download/v0.2.15/Mekrov-0.2.15.sh): `sudo bash Mekrov-0.2.15.sh`
-- [ARM64](https://github.com/Mahansimon/mekrov/releases/download/v0.2.15/Mekrov-0.2.15-arm64.sh): `sudo bash Mekrov-0.2.15-arm64.sh`
+- [x86_64](https://github.com/Mahansimon/mekrov/releases/download/v0.2.16/Mekrov-0.2.16.sh): `sudo bash Mekrov-0.2.16.sh`
+- [ARM64](https://github.com/Mahansimon/mekrov/releases/download/v0.2.16/Mekrov-0.2.16-arm64.sh): `sudo bash Mekrov-0.2.16-arm64.sh`
+
+**۰٫۲٫۱۶:** اولویت محدود پاسخ ابتدایی کوچک و اصلاح مهلت OPEN در Mekrov TCP؛ بدون تغییر تنظیمات AUTO و Resume. [نتایج آزمایش کنترل‌شده](docs/LATENCY-REVIEW-0216.md).
 
 ARM سی‌ودوبیتی پشتیبانی نمی‌شود. سیستم باید ابزارهای پایه لینوکس و systemd را داشته باشد.
 

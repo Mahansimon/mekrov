@@ -180,6 +180,7 @@ func wanBackend(t *testing.T) int {
 	}
 	t.Cleanup(func() { ln.Close() })
 	data := bytes.Repeat([]byte{0x5a}, 64*1024)
+	small := bytes.Repeat([]byte{0x5b}, 4096)
 	go func() {
 		for {
 			c, e := ln.Accept()
@@ -195,6 +196,10 @@ func wanBackend(t *testing.T) int {
 					}
 					if v[0] == 1 {
 						if writeAll(c, data) != nil {
+							return
+						}
+					} else if v[0] == 2 {
+						if writeAll(c, small) != nil {
 							return
 						}
 					} else {
@@ -222,6 +227,20 @@ func TestWANPeakPressure(t *testing.T) {
 		slots = n
 	}
 	drop := os.Getenv("MEKROV_WAN_RATE_DROP") == "1"
+	dropKbps := 11000
+	if raw := os.Getenv("MEKROV_WAN_DROP_KBPS"); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n < 250 || n > 35000 {
+			t.Fatal("bad drop rate")
+		}
+		dropKbps = n
+	}
+	shortRequest := byte(0)
+	shortResponse := []byte{0}
+	if os.Getenv("MEKROV_WAN_INTERACTIVE_4K") == "1" {
+		shortRequest = 2
+		shortResponse = bytes.Repeat([]byte{0x5b}, 4096)
+	}
 	seconds := 30
 	if raw := os.Getenv("MEKROV_WAN_SECONDS"); raw != "" {
 		n, e := strconv.Atoi(raw)
@@ -231,11 +250,19 @@ func TestWANPeakPressure(t *testing.T) {
 		seconds = n
 	}
 	recoverRate := drop && seconds >= 60 && os.Getenv("MEKROV_WAN_RATE_RECOVER") == "1"
-	recoveryDelayMS := 75
+	initialDelayMS := 75
+	if raw := os.Getenv("MEKROV_WAN_DELAY_MS"); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n < 25 || n > 250 {
+			t.Fatal("bad fixture delay")
+		}
+		initialDelayMS = n
+	}
+	recoveryDelayMS := initialDelayMS
 	recoveryMinMbps := 0
 	if raw := os.Getenv("MEKROV_WAN_RECOVERY_DELAY_MS"); raw != "" {
 		n, err := strconv.Atoi(raw)
-		if err != nil || n < 75 || n > 250 || !recoverRate {
+		if err != nil || n < 25 || n > 250 || !recoverRate {
 			t.Fatal("invalid recovery delay fixture")
 		}
 		recoveryDelayMS = n
@@ -249,6 +276,7 @@ func TestWANPeakPressure(t *testing.T) {
 	}
 	control, published, target := freePort(t, false), freePort(t, false), wanBackend(t)
 	relay := newWANRelay(t, addrFor("127.0.0.1", control))
+	relay.delayMS.Store(int64(initialDelayMS))
 	initialDown := 35
 	if raw := os.Getenv("MEKROV_WAN_DOWN_MBPS"); raw != "" {
 		n, e := strconv.Atoi(raw)
@@ -321,7 +349,7 @@ func TestWANPeakPressure(t *testing.T) {
 		t.Fatal("explicit classic/off comparator didn't disable resume")
 	}
 	time.Sleep(time.Second)
-	if !a.resumeReady() || !b.resumeReady() {
+	if !resumeOff && (!a.resumeReady() || !b.resumeReady()) {
 		t.Fatal("resume not ready")
 	}
 	all := make([]net.Conn, slots)
@@ -372,7 +400,7 @@ func TestWANPeakPressure(t *testing.T) {
 	if drop {
 		go func() {
 			if relay.sleep(8 * time.Second) {
-				relay.down.setMbps(11)
+				relay.down.rate.Store(int64(dropKbps) * 125)
 				if recoverRate && relay.sleep(32*time.Second) {
 					relay.down.setMbps(35)
 					relay.delayMS.Store(int64(recoveryDelayMS))
@@ -447,11 +475,11 @@ func TestWANPeakPressure(t *testing.T) {
 		c, e := net.DialTimeout("tcp", addrFor("127.0.0.1", published), 3*time.Second)
 		if e == nil {
 			c.SetDeadline(time.Now().Add(8 * time.Second))
-			var v [1]byte
-			e = writeAll(c, []byte{0})
+			v := make([]byte, len(shortResponse))
+			e = writeAll(c, []byte{shortRequest})
 			if e == nil {
-				_, e = io.ReadFull(c, v[:])
-				if v[0] != 0 {
+				_, e = io.ReadFull(c, v)
+				if e == nil && !bytes.Equal(v, shortResponse) {
 					e = fmt.Errorf("incorrect response")
 				}
 			}
@@ -495,15 +523,18 @@ func TestWANPeakPressure(t *testing.T) {
 		t.Fatal("WAN did not exercise lane credit")
 	}
 	t.Logf("Credit final listener=%+v backend=%+v", sa.NativeResume, sb.NativeResume)
-	t.Logf("selective moves: %d recovered: %d", a.resume.selectiveMoves.Load(), a.resumeRecovered.Load())
-	if drop && relay.enabled.Load() && a.resume.selectiveMoves.Load() == 0 {
-		t.Error("selective migration was not exercised")
-	}
-	if !relay.enabled.Load() && a.resume.selectiveMoves.Load() != 0 {
-		t.Error("healthy lanes were moved")
-	}
-	if a.resumeRecovered.Load() < a.resume.selectiveMoves.Load() {
-		t.Error("some moved flows did not reattach")
+	if !resumeOff {
+		t.Logf("selective moves: %d recovered: %d", a.resume.selectiveMoves.Load(), a.resumeRecovered.Load())
+		if drop && relay.enabled.Load() && a.resume.selectiveMoves.Load() == 0 {
+			t.Error("selective migration was not exercised")
+		}
+		if !relay.enabled.Load() && a.resume.selectiveMoves.Load() != 0 {
+			t.Error("healthy lanes were moved")
+		}
+		if a.resumeRecovered.Load() < a.resume.selectiveMoves.Load() {
+			t.Error("some moved flows did not reattach")
+		}
+
 	}
 
 	t.Logf("WAN fixture: %d bytes; bulk_errors=%d; short_ok=%d short_errors=%d p50_ms=%.1f p95_ms=%.1f; slots=%d/%d; carrier_reconnect=%t, total_tcp_carriers=%d", bulkBytes.Load(), bulkErrors.Load(), len(shortRTT), shortErrors, p50, p95, sa.StreamSlotsUsed, sb.StreamSlotsUsed, sa.LastConnectedAt != firstA || sb.LastConnectedAt != firstB, relay.ids.Load())

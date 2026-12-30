@@ -47,6 +47,16 @@ func (p *fairPacer) wait(ctx context.Context, n int) error {
 	return err
 }
 func (p *fairPacer) waitInterruptible(ctx context.Context, n int, interrupt <-chan struct{}, deadline time.Time) (bool, error) {
+	return p.waitInterruptibleClass(ctx, n, interrupt, deadline, 1024)
+}
+func (p *fairPacer) waitResumeInterruptible(ctx context.Context, n int, short bool, interrupt <-chan struct{}, deadline time.Time) (bool, error) {
+	limit := 0
+	if short {
+		limit = 4096
+	}
+	return p.waitInterruptibleClass(ctx, n, interrupt, deadline, limit)
+}
+func (p *fairPacer) waitInterruptibleClass(ctx context.Context, n int, interrupt <-chan struct{}, deadline time.Time, smallMax int) (bool, error) {
 	var deadlineC <-chan time.Time
 	if !deadline.IsZero() {
 		t := time.NewTimer(time.Until(deadline))
@@ -61,7 +71,7 @@ func (p *fairPacer) waitInterruptible(ctx context.Context, n int, interrupt <-ch
 	// flood of short requests cannot bypass a waiting bulk candidate. The
 	// per-stream copy worker still serializes its own chunks.
 	class := p.bulkTurn
-	if n <= 1024 {
+	if n <= smallMax {
 		class = p.shortTurn
 	}
 	p.waiters.Add(1)

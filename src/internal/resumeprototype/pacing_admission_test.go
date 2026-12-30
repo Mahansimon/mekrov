@@ -10,7 +10,11 @@ import (
 // A congested lane must not consume global send-clock turns while it
 // cannot reserve its own payload budget. Cancellation while awaiting the
 // clock must return the unsent reservation without a span or a leak.
-func TestLaneCreditPrecedesGlobalPacing(t *testing.T) {
+func TestLaneCreditPrecedesGlobalPacing(t *testing.T) { testLaneCreditPrecedesGlobalPacing(t, false) }
+func TestInteractiveTailFallsBackWhenShortReserveTooSmall(t *testing.T) {
+	testLaneCreditPrecedesGlobalPacing(t, true)
+}
+func testLaneCreditPrecedesGlobalPacing(t *testing.T, interactive bool) {
 	app, local := net.Pipe()
 	defer app.Close()
 	b := NewBudget(16 * Block)
@@ -20,7 +24,7 @@ func TestLaneCreditPrecedesGlobalPacing(t *testing.T) {
 	}
 	paced := make(chan struct{}, 1)
 	id := binding()
-	f, e := NewFlowWithHooks(local, id, b, 4*Block, 2*time.Second, Hooks{AutoComplete: true, BulkBatch: 1, PaceControl: func(ctx context.Context, n int, interrupt <-chan struct{}, deadline time.Time) (bool, error) {
+	f, e := NewFlowWithHooks(local, id, b, 4*Block, 2*time.Second, Hooks{AutoComplete: true, BulkBatch: 1, InteractiveTail: interactive, PaceControl: func(ctx context.Context, n int, interrupt <-chan struct{}, deadline time.Time) (bool, error) {
 		paced <- struct{}{}
 		<-ctx.Done()
 		return false, ctx.Err()

@@ -540,6 +540,15 @@ func (s *Session) sendQueue(hdr header, bodyLen int) chan *sendReady {
 }
 
 func (s *Session) waitForSendErrContext(ctx context.Context, hdr header, body []byte, errCh chan error) error {
+	return s.waitForSendErrClass(ctx, hdr, body, errCh, false)
+}
+func (s *Session) dataWriteQueue(hdr header, bodyLen int, interactive bool) chan *sendReady {
+	if interactive && s.interactiveCh != nil && hdr.MsgType() == typeData && hdr.Flags() == 0 && bodyLen > 0 && bodyLen <= 4128 {
+		return s.interactiveCh
+	}
+	return s.sendQueue(hdr, bodyLen)
+}
+func (s *Session) waitForSendErrClass(ctx context.Context, hdr header, body []byte, errCh chan error, interactive bool) error {
 	t := timerPool.Get()
 	timer := t.(*time.Timer)
 	timer.Reset(s.config.ConnectionWriteTimeout)
@@ -557,7 +566,7 @@ func (s *Session) waitForSendErrContext(ctx context.Context, hdr header, body []
 		ready.openCtx = ctx
 	}
 	select {
-	case s.sendQueue(hdr, len(body)) <- ready:
+	case s.dataWriteQueue(hdr, len(body), interactive) <- ready:
 	case <-ctx.Done():
 		return ctx.Err()
 	case <-s.shutdownCh:

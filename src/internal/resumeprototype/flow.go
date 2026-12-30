@@ -85,18 +85,20 @@ type segment struct {
 // Hooks account only unique committed bytes and pace each transmitted DATA
 // frame (including a replay), without touching application flow identity.
 type Hooks struct {
-	Pace          func(context.Context, int) error
-	PaceControl   func(context.Context, int, <-chan struct{}, time.Time) (bool, error)
-	AckBatch      int
-	AckDelay      time.Duration
-	BulkBatch     int
-	BulkWireLimit int
-	Piggyback     bool
-	Acked         func(int)
-	Received      func(int)
-	AutoComplete  bool
-	AllowReplace  bool
-	HalfIdle      time.Duration
+	Pace             func(context.Context, int) error
+	PaceControl      func(context.Context, int, <-chan struct{}, time.Time) (bool, error)
+	PaceClassControl func(context.Context, int, bool, <-chan struct{}, time.Time) (bool, error)
+	AckBatch         int
+	AckDelay         time.Duration
+	BulkBatch        int
+	BulkWireLimit    int
+	InteractiveTail  bool // native opt-in: bounded initial response may use short credit
+	Piggyback        bool
+	Acked            func(int)
+	Received         func(int)
+	AutoComplete     bool
+	AllowReplace     bool
+	HalfIdle         time.Duration
 }
 
 func (h Hooks) scratchCharge() int {
@@ -479,6 +481,12 @@ func (f *Flow) ackReported(rx uint64, fin bool) {
 	}
 	f.mu.Unlock()
 }
+
+// Full blocks from backlogged downloads remain BULK. A bounded tail may
+// use the existing independent short credit, without increasing its size.
+func interactiveFrame(n int, pending uint64, offset uint64) bool {
+	return n > 0 && (n <= 1024 || (offset < Block && uint64(n) <= Block-offset && pending <= Block))
+}
 func (f *Flow) send(ctx context.Context, l io.ReadWriteCloser, first bool) error {
 	batch := 1
 	if f.hooks.AutoComplete {
@@ -593,6 +601,7 @@ func (f *Flow) send(ctx context.Context, l io.ReadWriteCloser, first bool) error
 		if n > 0 {
 			control := f.control
 			credit := f.credit
+			nativeShort := n <= 1024 || (f.hooks.InteractiveTail && interactiveFrame(n, f.txRead-next, next) && (credit == nil || credit.shortLimit >= n))
 			f.mu.Unlock()
 			// A lane that cannot admit another frame must not consume the shared
 			// pacing turn. Reserve bounded per-lane credit first, then pace.
@@ -611,7 +620,7 @@ func (f *Flow) send(ctx context.Context, l io.ReadWriteCloser, first bool) error
 				}
 				preferData = false
 			}
-			short := n <= 1024
+			short := nativeShort
 			if credit != nil {
 				ok, e := credit.Acquire(ctx, n, short, control, ackDue)
 				if e != nil {
@@ -625,8 +634,14 @@ func (f *Flow) send(ctx context.Context, l io.ReadWriteCloser, first bool) error
 			refund := func() bool {
 				return credit == nil || credit.release(n, short)
 			}
-			if f.hooks.PaceControl != nil {
-				ok, e := f.hooks.PaceControl(ctx, n, control, ackDue)
+			if f.hooks.PaceControl != nil || f.hooks.PaceClassControl != nil {
+				var ok bool
+				var e error
+				if f.hooks.PaceClassControl != nil {
+					ok, e = f.hooks.PaceClassControl(ctx, n, short, control, ackDue)
+				} else {
+					ok, e = f.hooks.PaceControl(ctx, n, control, ackDue)
+				}
 				if e != nil || !ok {
 					if !refund() {
 						return ErrProtocol
@@ -666,7 +681,15 @@ func (f *Flow) send(ctx context.Context, l io.ReadWriteCloser, first bool) error
 			f.mu.Unlock()
 
 			if f.hooks.AutoComplete {
-				if e := writeAll(l, buf[:wire]); e != nil {
+				if w, ok := l.(interface{ WriteInteractive([]byte) (int, error) }); ok && short && n > 1024 {
+					written, e := w.WriteInteractive(buf[:wire])
+					if e != nil {
+						return e
+					}
+					if written != wire {
+						return io.ErrShortWrite
+					}
+				} else if e := writeAll(l, buf[:wire]); e != nil {
 					return e
 				}
 			} else if e := writeFrame(l, dataFrame, next, buf[11:11+n]); e != nil {

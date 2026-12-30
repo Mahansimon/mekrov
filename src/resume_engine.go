@@ -279,7 +279,7 @@ func (e *Engine) installResume(l *link, scope [32]byte) bool {
 	if e.autoSend != nil {
 		pacer = e.autoSend
 	}
-	hooks := rp.Hooks{PaceControl: pacer.waitInterruptible, AckBatch: 128 * 1024, AckDelay: 200 * time.Millisecond, BulkBatch: 4, BulkWireLimit: muxFramePayload, Piggyback: true, Acked: func(n int) { tx.Add(uint64(n)) }, Received: func(n int) { rx.Add(uint64(n)) }, AutoComplete: true, HalfIdle: tcpHalfCloseIdle}
+	hooks := rp.Hooks{PaceClassControl: pacer.waitResumeInterruptible, InteractiveTail: true, AckBatch: 128 * 1024, AckDelay: 200 * time.Millisecond, BulkBatch: 4, BulkWireLimit: muxFramePayload, Piggyback: true, Acked: func(n int) { tx.Add(uint64(n)) }, Received: func(n int) { rx.Add(uint64(n)) }, AutoComplete: true, HalfIdle: tcpHalfCloseIdle}
 	state := &resumeState{group: l.lane.Group, scope: scope, reg: rp.NewRegistryWithHooks(scope, resumeRegistryLimit(e.c), r.budget, resumeWindow, resumeGrace, hooks)}
 	r.state = state
 	l.resumeCredit = rp.NewLaneCredit(e.currentResumeCreditLimit(), 16*1024)
@@ -564,6 +564,12 @@ func (s *resumeLane) ResumeCarrierDone() <-chan struct{} {
 		return nil
 	}
 	return s.l.s.Done()
+}
+func (s *resumeLane) WriteInteractive(p []byte) (int, error) {
+	if w, ok := s.Stream.(interface{ WriteInteractive([]byte) (int, error) }); ok {
+		return w.WriteInteractive(p)
+	}
+	return s.Stream.Write(p)
 }
 func (s *resumeLane) Read(p []byte) (int, error) {
 	n, e := s.Stream.Read(p)

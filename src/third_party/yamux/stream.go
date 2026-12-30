@@ -197,12 +197,19 @@ WAIT:
 }
 
 // Write is used to write to the stream
-func (s *Stream) Write(b []byte) (n int, err error) {
+func (s *Stream) Write(b []byte) (n int, err error) { return s.writeClass(b, false) }
+
+// WriteInteractive is a local scheduling hint for bounded DATA only; it
+// changes neither framing nor stream ordering and cannot prioritize bulk.
+func (s *Stream) WriteInteractive(b []byte) (n int, err error) {
+	return s.writeClass(b, len(b) <= 4128)
+}
+func (s *Stream) writeClass(b []byte, interactive bool) (n int, err error) {
 	s.sendLock.Lock()
 	defer s.sendLock.Unlock()
 	total := 0
 	for total < len(b) {
-		n, err := s.write(b[total:])
+		n, err := s.write(b[total:], interactive)
 		total += n
 		if err != nil {
 			return total, err
@@ -213,7 +220,7 @@ func (s *Stream) Write(b []byte) (n int, err error) {
 
 // write is used to write to the stream, may return on
 // a short write.
-func (s *Stream) write(b []byte) (n int, err error) {
+func (s *Stream) write(b []byte, interactive bool) (n int, err error) {
 	var flags uint16
 	var max uint32
 	var body []byte
@@ -259,7 +266,7 @@ START:
 	if deadline := s.writeDeadline.Load().(time.Time); !deadline.IsZero() {
 		sendCtx, cancel = context.WithDeadline(sendCtx, deadline)
 	}
-	err = s.session.waitForSendErrContext(sendCtx, s.sendHdr, body, s.sendErr)
+	err = s.session.waitForSendErrClass(sendCtx, s.sendHdr, body, s.sendErr, interactive)
 	cancel()
 	if err != nil {
 		if errors.Is(err, ErrSessionShutdown) || errors.Is(err, ErrConnectionWriteTimeout) ||

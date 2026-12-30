@@ -962,6 +962,26 @@ func (e *Engine) reserveTCPLink(base, excluded *link) *link {
 	return best
 }
 
+// Only split the existing timeout when an alternate is plausibly responsive.
+// A TCP carrier that is online may still have stalled ordered delivery.
+func (e *Engine) responsiveOpenAlternate(l *link) bool {
+	st := l.state()
+	if !st.Online || st.Error != "" || st.RTT > 500 {
+		return false
+	}
+	elapsed := time.Since(e.started)
+	if started := l.probeStarted.Load(); started > 0 && elapsed-time.Duration(started-1) > max(350*time.Millisecond, time.Duration(st.RTT*2*float64(time.Millisecond))) {
+		return false
+	}
+	if at := l.kernelStallAt.Load(); at > 0 && elapsed-time.Duration(at-1) <= 3*time.Second {
+		return false
+	}
+	if w := l.peerWindow.Load(); w > 0 && w < 16*1024 && l.queuedTCP.Load() > 16*1024 {
+		return false
+	}
+	return true
+}
+
 // A failed mux OPEN carries no application operation or user bytes. Try
 // exactly one other live lane within the existing total setup budget,
 // never replaying an established stream or a backend request.
@@ -987,7 +1007,7 @@ func (e *Engine) openTCPPeer(base *link) (Stream, *link, error) {
 			e.mu.Lock()
 			alternates := 0
 			for _, other := range e.tcpLanes {
-				if other != nil && other != l && other.state().Online {
+				if other != nil && other != l && e.responsiveOpenAlternate(other) {
 					select {
 					case <-other.s.Done():
 					default:

@@ -324,3 +324,57 @@ func TestCarrierKernelStallRequiresBacklog(t *testing.T) {
 		t.Fatal("healthy backlog treated as stall")
 	}
 }
+
+// A 6-second ACK is within the existing 8-second total, but two stalled
+// lanes must not each receive only 4 seconds and abandon both viable OPENs.
+type budgetAckTestStream struct {
+	Stream
+	budget    time.Duration
+	realClock bool
+}
+
+func (s *budgetAckTestStream) WaitEstablished(ctx context.Context) error {
+	d, _ := ctx.Deadline()
+	s.budget = time.Until(d)
+	if s.realClock {
+		timer := time.NewTimer(6500 * time.Millisecond)
+		defer timer.Stop()
+		select {
+		case <-timer.C:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	if s.budget < 6*time.Second {
+		return context.DeadlineExceeded
+	}
+	return nil
+}
+func (s *budgetAckTestStream) ResetContext(context.Context) error { return nil }
+func TestGroupStallOpenRetainsExistingBudget(t *testing.T)        { groupStallOpenBudget(t, false) }
+func TestGroupStallOpenRealClock(t *testing.T)                    { groupStallOpenBudget(t, true) }
+func groupStallOpenBudget(t *testing.T, realClock bool) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	aConn, aRemote := net.Pipe()
+	defer aConn.Close()
+	defer aRemote.Close()
+	bConn, bRemote := net.Pipe()
+	defer bConn.Close()
+	defer bRemote.Close()
+	as, bs := &budgetAckTestStream{Stream: aConn, realClock: realClock}, &budgetAckTestStream{Stream: bConn, realClock: realClock}
+	a := &link{s: &retryOpenSession{failedProbeSession: failedProbeSession{done: make(chan struct{})}, stream: as}, lane: laneIdentity{Multi: true, Index: 0}, online: true, rtt: 100}
+	b := &link{s: &retryOpenSession{failedProbeSession: failedProbeSession{done: make(chan struct{})}, stream: bs}, lane: laneIdentity{Multi: true, Index: 1}, online: true, rtt: 120}
+	e := &Engine{ctx: ctx, started: time.Now().Add(-2 * time.Second)}
+	e.tcpLanes[0], e.tcpLanes[1] = a, b
+	a.probeStarted.Store(1)
+	b.probeStarted.Store(1)
+	stream, selected, err := e.openTCPPeer(a)
+	if err != nil || stream != as || selected != a || as.budget < 6*time.Second || bs.budget != 0 {
+		t.Fatalf("all suspect lanes: got %v selected=%p budgets %v / %v", err, selected, as.budget, bs.budget)
+	}
+	if a.openings.Load() != 0 || b.openings.Load() != 0 {
+		t.Fatal("reservations leaked")
+	}
+}
