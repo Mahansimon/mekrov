@@ -15,7 +15,7 @@
 </div>
 
 ```bash
-curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https://github.com/Mahansimon/mekrov/releases/download/v0.2.18/Mekrov-0.2.18.sh -o mekrov.sh && echo '391b5a313497313f42e66b246e1a4c6489102e5bb9e93f3154570251db46a2a1  mekrov.sh' | sha256sum -c - && sudo bash mekrov.sh
+curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https://github.com/Mahansimon/mekrov/releases/download/v0.2.19/Mekrov-0.2.19.sh -o mekrov.sh && echo 'd349de7e04131ce5457c36bb5f758f99324ee0d6a97c3c58068448514b8403d2  mekrov.sh' | sha256sum -c - && sudo bash mekrov.sh
 ```
 
 <div dir="rtl">
@@ -25,7 +25,7 @@ curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https
 </div>
 
 ```bash
-curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https://github.com/Mahansimon/mekrov/releases/download/v0.2.18/Mekrov-0.2.18-arm64.sh -o mekrov.sh && echo '6e2e740431fd4aeff021556da3943b51fb2d3e00cd905b527c25009132327a3b  mekrov.sh' | sha256sum -c - && sudo bash mekrov.sh
+curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https://github.com/Mahansimon/mekrov/releases/download/v0.2.19/Mekrov-0.2.19-arm64.sh -o mekrov.sh && echo '6dfcd9f3f00648334605f3f30397ad5f3e18c907f1ed41a05a864a59e42a29c4  mekrov.sh' | sha256sum -c - && sudo bash mekrov.sh
 ```
 
 <div dir="rtl">
@@ -38,8 +38,10 @@ curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https
 
 فقط فایل مناسب معماری سرور را دانلود و منتقل کنید؛ همه اجزا داخل آن هستند و نیازی به دانلود پکیج در زمان نصب نیست.
 
-- [x86_64](https://github.com/Mahansimon/mekrov/releases/download/v0.2.18/Mekrov-0.2.18.sh): `sudo bash Mekrov-0.2.18.sh`
-- [ARM64](https://github.com/Mahansimon/mekrov/releases/download/v0.2.18/Mekrov-0.2.18-arm64.sh): `sudo bash Mekrov-0.2.18-arm64.sh`
+- [x86_64](https://github.com/Mahansimon/mekrov/releases/download/v0.2.19/Mekrov-0.2.19.sh): `sudo bash Mekrov-0.2.19.sh`
+- [ARM64](https://github.com/Mahansimon/mekrov/releases/download/v0.2.19/Mekrov-0.2.19-arm64.sh): `sudo bash Mekrov-0.2.19-arm64.sh`
+
+**۰٫۲٫۱۹:** انتخاب اختیاری Ethernet (لایه ۲، AF_PACKET/KCP) داخل گزینه ۹ Mekrov TCP برای تانل آزمایشی IPv4؛ حالت TCP عادی و تنظیمات قبلی بدون تغییر. روی هر دو سرور آپدیت کنید؛ هنگام ساخت Server گزینه ۹ و سپس Ethernet را انتخاب کرده و IP سرور خارج را وارد کنید؛ در Client لینک جفت‌سازی را وارد کنید. رفتار شبکه واقعی هنوز تأیید نشده است. [راهنما و محدودیت‌ها](docs/ETHERNET-REVIEW-0219.md).
 
 **۰٫۲٫۱۸:** رفع حلقهٔ انتظار پرمصرف هنگام قطع کانال، بدون تغییر AUTO و Resume یا اصلاحات سرعت و پینگ. [آزمایش قطعی](docs/SHUTDOWN-REVIEW-0218.md).
 

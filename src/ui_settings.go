@@ -408,6 +408,51 @@ func editWireAdvanced(c *Config) error {
 	return nil
 }
 
+// Option 9 keeps the conventional TCP default. Ethernet mode is explicit,
+// shared in the pairing link, and grants raw-socket capability only to that unit.
+func configurePacketCarrier(c *Config) error {
+	if c.Role != "server" {
+		return nil
+	}
+	if c.Mode != "tcp" || len(c.Endpoints) != 1 || c.Endpoints[0].Transport != "mekrov-tcp" {
+		c.PacketCarrier, c.PacketPeerIPv4 = "", ""
+		return nil
+	}
+	heading("MEKROV TCP CARRIER")
+	text("  tcp = ordinary TCP (recommended). ethernet = optional experimental IPv4 Layer 2.", "dim")
+	current := "tcp"
+	if c.PacketCarrier == nativePacketLabMode {
+		current = "ethernet"
+	}
+	selected, err := choose("Carrier", current, "tcp", "ethernet")
+	if err != nil {
+		return err
+	}
+	if selected == "tcp" {
+		c.PacketCarrier, c.PacketPeerIPv4 = "", ""
+		return nil
+	}
+	if current != "ethernet" && !confirm("Enable experimental Ethernet carrier on a dedicated test tunnel? Both peers need 0.2.19.") {
+		return errors.New("Ethernet selection cancelled")
+	}
+	for {
+		ip, err := promptHost("Connecting server IPv4 (foreign)", c.PacketPeerIPv4)
+		if err != nil {
+			return err
+		}
+		remote := net.ParseIP(ip)
+		own := net.ParseIP(c.Host)
+		if remote.To4() != nil && !remote.IsUnspecified() && !remote.IsMulticast() && !remote.Equal(net.IPv4bcast) && own.To4() != nil && !remote.Equal(own) {
+			c.PacketCarrier, c.PacketPeerIPv4 = nativePacketLabMode, remote.String()
+			return nil
+		}
+		text("  Enter distinct literal IPv4 addresses for both servers.", "red")
+		if own.To4() == nil {
+			return errors.New("Ethernet mode needs a literal IPv4 server endpoint")
+		}
+	}
+}
+
 func configureAdvanced(c *Config) error {
 	showAdvancedSummary(*c)
 	ok, e := promptBool("Customize advanced settings", false)
@@ -452,6 +497,12 @@ func showConfigReview(c Config) {
 	fmt.Printf("  %s · %s / %s / %s\n", c.Name, c.Role, c.Direction, strings.ToUpper(c.Mode))
 	for _, ep := range c.Endpoints {
 		fmt.Printf("  %-15s %s\n", transLabel(ep.Transport), ep.Address)
+	}
+	if c.PacketCarrier == nativePacketLabMode {
+		text("  Carrier: Ethernet / AF_PACKET (experimental)", "gold")
+		if c.Role == "server" {
+			fmt.Printf("  Exact IPv4 peer: %s\n", c.PacketPeerIPv4)
+		}
 	}
 	if c.Mode != "tun" || c.TUNForward != "" {
 		protocol := c.Mode
@@ -609,6 +660,11 @@ func editServerConnection(c *Config) error {
 	}
 	if !prevDTLS && hasRoute(*c, "dtls") {
 		c.DTLSMutualAuth = true
+	}
+	if replace || c.PacketCarrier != "" {
+		if e = configurePacketCarrier(c); e != nil {
+			return e
+		}
 	}
 	if e = editWireAdvanced(c); e != nil {
 		return e

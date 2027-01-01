@@ -233,6 +233,11 @@ func status(name string) (Stats, error) { var s Stats; e := api(name, "status", 
 func unitText(c Config) string {
 	name := c.Name
 	caps := "CAP_NET_BIND_SERVICE"
+	families := "AF_UNIX AF_INET AF_INET6 AF_NETLINK"
+	if c.PacketCarrier == nativePacketLabMode {
+		caps += " CAP_NET_RAW"
+		families += " AF_PACKET"
+	}
 	private := "true"
 	if c.Mode == "tun" {
 		caps += " CAP_NET_ADMIN"
@@ -269,10 +274,10 @@ ProtectControlGroups=true
 RestrictSUIDSGID=true
 RestrictRealtime=true
 LockPersonality=true
-RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+RestrictAddressFamilies=%s
 [Install]
 WantedBy=multi-user.target
-`, name, installedExe, confPath(name), socketPath(name), name, caps, caps, private)
+`, name, installedExe, confPath(name), socketPath(name), name, caps, caps, private, families)
 }
 func sys(args ...string) error { _, e := runCmd(append([]string{"systemctl"}, args...)...); return e }
 func installed() bool          { _, e := os.Stat("/run/systemd/system"); return e == nil }
@@ -837,7 +842,7 @@ func transportSelect(mode string) (string, error) {
 	for i, t := range choices[1:] {
 		d := ""
 		if t == "mekrov-tcp" {
-			d = "Noise NKpsk0 · configurable AEAD"
+			d = "Noise NKpsk0 · TCP or optional Ethernet"
 		}
 		if t == "kcp-auto" {
 			d = "Measured FEC / no-FEC lane switching"
@@ -924,6 +929,9 @@ func setupServer() error {
 		return e
 	}
 	title("CREATE SERVER", "Step 5/5 · Advanced settings")
+	if e = configurePacketCarrier(&c); e != nil {
+		return e
+	}
 	if e = configureAdvanced(&c); e != nil {
 		return e
 	}
