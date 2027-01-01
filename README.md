@@ -14,22 +14,29 @@ Linux x86_64 (amd64) or aarch64 (ARM64) · systemd. Check your server with `unam
 
 **Online · x86_64**
 ```bash
-curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https://github.com/Mahansimon/mekrov/releases/download/v0.2.19/Mekrov-0.2.19.sh -o mekrov.sh && echo 'd349de7e04131ce5457c36bb5f758f99324ee0d6a97c3c58068448514b8403d2  mekrov.sh' | sha256sum -c - && sudo bash mekrov.sh
+curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https://github.com/Mahansimon/mekrov/releases/download/v0.2.20/Mekrov-0.2.20.sh -o mekrov.sh && echo '289990d7af3ad2110083abb5dc9812913055fdee8bf131f98f7459289494d067  mekrov.sh' | sha256sum -c - && sudo bash mekrov.sh
 ```
 
 **Online · ARM64**
 ```bash
-curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https://github.com/Mahansimon/mekrov/releases/download/v0.2.19/Mekrov-0.2.19-arm64.sh -o mekrov.sh && echo '6dfcd9f3f00648334605f3f30397ad5f3e18c907f1ed41a05a864a59e42a29c4  mekrov.sh' | sha256sum -c - && sudo bash mekrov.sh
+curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https://github.com/Mahansimon/mekrov/releases/download/v0.2.20/Mekrov-0.2.20-arm64.sh -o mekrov.sh && echo 'e82940e68d90d4921ccf40ec66e807bd08ca051a1ac4f97cd31199de55ff294b  mekrov.sh' | sha256sum -c - && sudo bash mekrov.sh
 ```
 
 **Offline:** download one matching file, transfer it to the server and run:
 
-- x86_64: [Mekrov-0.2.19.sh](https://github.com/Mahansimon/mekrov/releases/download/v0.2.19/Mekrov-0.2.19.sh) — `sudo bash Mekrov-0.2.19.sh`
-- ARM64: [Mekrov-0.2.19-arm64.sh](https://github.com/Mahansimon/mekrov/releases/download/v0.2.19/Mekrov-0.2.19-arm64.sh) — `sudo bash Mekrov-0.2.19-arm64.sh`
+- x86_64: [Mekrov-0.2.20.sh](https://github.com/Mahansimon/mekrov/releases/download/v0.2.20/Mekrov-0.2.20.sh) — `sudo bash Mekrov-0.2.20.sh`
+- ARM64: [Mekrov-0.2.20-arm64.sh](https://github.com/Mahansimon/mekrov/releases/download/v0.2.20/Mekrov-0.2.20-arm64.sh) — `sudo bash Mekrov-0.2.20-arm64.sh`
 
 All components are bundled; installation requires no network download on a Linux host with the standard system utilities and systemd. 32-bit ARM is not supported.
 
 To open Mekrov again: `sudo mekrov`.
+
+**0.2.20:** Ethernet startup cold-cache correction;  Connection Test for independent, bounded two-host verification of supported carriers, plus the optional independent Mekrov xDiRvs adapter using the unmodified upstream ICMP engine. Native TCP, Ethernet and all previous defaults remain unchanged. Actual ICMP reachability depends on both hosts and the network; no service-disruption or performance guarantee.
+
+Based on BackPack by Amin Mohammadi (AminMGMT)
+https://github.com/AminMGMT/BackPack
+
+The xDiRvs executable is a separate AGPL-3.0 component, not MIT Mekrov source. Corresponding source and notices are provided with its distribution.
 
 **0.2.19:** optional Ethernet (AF_PACKET/KCP) inside Mekrov TCP option 9 for dedicated IPv4 test tunnels. The default classic TCP is unchanged. Both peers must upgrade and choose the matching pairing; actual WAN behavior remains unverified. [Setup and test limits](docs/ETHERNET-REVIEW-0219.md).
 

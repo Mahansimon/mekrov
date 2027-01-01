@@ -33,6 +33,7 @@ var homeSections = []homeSection{
 	{"CONNECT", []homeAction{{1, "Create Server"}, {2, "Create Client"}, {3, "Manage Tunnels"}}},
 	{"NETWORK", []homeAction{{4, "Smart Tunneling"}, {5, "Gaming Mode"}, {6, "Benchmark"}, {7, "TUN Network"}, {8, "FRP Port Forwarding"}}},
 	{"SYSTEM", []homeAction{{9, "Doctor & Settings"}, {10, "Live Analytics"}, {11, "Backup & Restore"}, {12, "Update Mekrov"}}},
+	{"TOOLS", []homeAction{{13, "Connection Test"}, {14, "Mekrov xDiRvs"}}},
 }
 
 func homeSnapshot(ns []string) []homeTunnel {

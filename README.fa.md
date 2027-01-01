@@ -15,7 +15,7 @@
 </div>
 
 ```bash
-curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https://github.com/Mahansimon/mekrov/releases/download/v0.2.19/Mekrov-0.2.19.sh -o mekrov.sh && echo 'd349de7e04131ce5457c36bb5f758f99324ee0d6a97c3c58068448514b8403d2  mekrov.sh' | sha256sum -c - && sudo bash mekrov.sh
+curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https://github.com/Mahansimon/mekrov/releases/download/v0.2.20/Mekrov-0.2.20.sh -o mekrov.sh && echo '289990d7af3ad2110083abb5dc9812913055fdee8bf131f98f7459289494d067  mekrov.sh' | sha256sum -c - && sudo bash mekrov.sh
 ```
 
 <div dir="rtl">
@@ -25,7 +25,7 @@ curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https
 </div>
 
 ```bash
-curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https://github.com/Mahansimon/mekrov/releases/download/v0.2.19/Mekrov-0.2.19-arm64.sh -o mekrov.sh && echo '6dfcd9f3f00648334605f3f30397ad5f3e18c907f1ed41a05a864a59e42a29c4  mekrov.sh' | sha256sum -c - && sudo bash mekrov.sh
+curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https://github.com/Mahansimon/mekrov/releases/download/v0.2.20/Mekrov-0.2.20-arm64.sh -o mekrov.sh && echo 'e82940e68d90d4921ccf40ec66e807bd08ca051a1ac4f97cd31199de55ff294b  mekrov.sh' | sha256sum -c - && sudo bash mekrov.sh
 ```
 
 <div dir="rtl">
@@ -38,8 +38,15 @@ curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https
 
 فقط فایل مناسب معماری سرور را دانلود و منتقل کنید؛ همه اجزا داخل آن هستند و نیازی به دانلود پکیج در زمان نصب نیست.
 
-- [x86_64](https://github.com/Mahansimon/mekrov/releases/download/v0.2.19/Mekrov-0.2.19.sh): `sudo bash Mekrov-0.2.19.sh`
-- [ARM64](https://github.com/Mahansimon/mekrov/releases/download/v0.2.19/Mekrov-0.2.19-arm64.sh): `sudo bash Mekrov-0.2.19-arm64.sh`
+- [x86_64](https://github.com/Mahansimon/mekrov/releases/download/v0.2.20/Mekrov-0.2.20.sh): `sudo bash Mekrov-0.2.20.sh`
+- [ARM64](https://github.com/Mahansimon/mekrov/releases/download/v0.2.20/Mekrov-0.2.20-arm64.sh): `sudo bash Mekrov-0.2.20-arm64.sh`
+
+**۰٫۲٫۲۰:** رفع شکست راه‌اندازی Ethernet در کش خالی MAC؛  Connection Test برای آزمایش مستقل و محدود اتصال، صحت انتقال، سرعت و RTT بین دو سرور، به‌علاوه موتور جداگانه Mekrov xDiRvs مبتنی بر نسخهٔ دست‌نخورده موتور ICMP. هسته گزینه ۹ و Ethernet قبلی حفظ شده‌اند. عملکرد مسیر واقعی ICMP به شبکه و تنظیمات میزبان بستگی دارد.
+
+Based on BackPack by Amin Mohammadi (AminMGMT)
+https://github.com/AminMGMT/BackPack
+
+موتور xDiRvs جزء مستقل AGPL-3.0 است، نه بخشی از سورس MIT. سورس متناظر و اعلان‌ها همراه توزیع ارائه می‌شوند.
 
 **۰٫۲٫۱۹:** انتخاب اختیاری Ethernet (لایه ۲، AF_PACKET/KCP) داخل گزینه ۹ Mekrov TCP برای تانل آزمایشی IPv4؛ حالت TCP عادی و تنظیمات قبلی بدون تغییر. روی هر دو سرور آپدیت کنید؛ هنگام ساخت Server گزینه ۹ و سپس Ethernet را انتخاب کرده و IP سرور خارج را وارد کنید؛ در Client لینک جفت‌سازی را وارد کنید. رفتار شبکه واقعی هنوز تأیید نشده است. [راهنما و محدودیت‌ها](docs/ETHERNET-REVIEW-0219.md).
 

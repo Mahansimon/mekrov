@@ -221,6 +221,9 @@ func parseEthernetRoute(routes []ethernetRoute, local, remote net.IP) (string, s
 	}
 	return r.Device, next, nil
 }
+
+var errEthernetNeighborUnresolved = errors.New("Ethernet next-hop MAC not resolved in kernel neighbor table")
+
 func parseEthernetNeighbor(entries []ethernetNeighbor, dev, hop string) (net.HardwareAddr, error) {
 	var result net.HardwareAddr
 	for _, n := range entries {
@@ -246,7 +249,7 @@ func parseEthernetNeighbor(entries []ethernetNeighbor, dev, hop string) (net.Har
 		result = mac
 	}
 	if result == nil {
-		return nil, errors.New("Ethernet next-hop MAC not resolved in kernel neighbor table")
+		return nil, errEthernetNeighborUnresolved
 	}
 	return result, nil
 }
@@ -262,6 +265,23 @@ func ethernetPeer(c Config) net.IP {
 		return nil
 	}
 	return net.ParseIP(host).To4()
+}
+
+// Consult the cache first; only an unresolved next hop permits a bounded
+// local-link ARP query. Never probe arbitrary IPs or install neighbor entries.
+func resolveEthernetNeighbor(ctx context.Context, entries []ethernetNeighbor, dev, hop string, local net.IP, probe func(context.Context, string, net.IP, net.IP) (net.HardwareAddr, error)) (net.HardwareAddr, error) {
+	mac, err := parseEthernetNeighbor(entries, dev, hop)
+	if !errors.Is(err, errEthernetNeighborUnresolved) {
+		return mac, err
+	}
+	mac, err = probe(ctx, dev, local, net.ParseIP(hop).To4())
+	if err != nil {
+		return nil, fmt.Errorf("Ethernet next-hop discovery on %s for %s: %w", dev, hop, err)
+	}
+	if !validEtherMAC(mac) {
+		return nil, errors.New("Ethernet discovery did not return valid unicast MAC")
+	}
+	return mac, nil
 }
 func resolveEthernetRoute(local, remote net.IP) (string, net.HardwareAddr, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
@@ -286,7 +306,7 @@ func resolveEthernetRoute(local, remote net.IP) (string, net.HardwareAddr, error
 	if err = json.Unmarshal(output, &entries); err != nil {
 		return "", nil, err
 	}
-	mac, err := parseEthernetNeighbor(entries, dev, hop)
+	mac, err := resolveEthernetNeighbor(ctx, entries, dev, hop, local, discoverEthernetMAC)
 	return dev, mac, err
 }
 

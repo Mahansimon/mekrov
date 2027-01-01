@@ -39,6 +39,22 @@ jobs:
           printf '%s  %s\n' "$DIGEST" "$RUNNER_TEMP/$asset" | sha256sum --check
           tar -xzf "$RUNNER_TEMP/$asset" -C "$RUNNER_TEMP"
           printf 'MEKROV_FRP_TEST_DIR=%s\n' "$RUNNER_TEMP/frp_0.72.1_linux_${ARCH}" >> "$GITHUB_ENV"
+      - name: Build pinned independent xDiRvs test engine
+        run: |
+          set -euo pipefail
+          commit=01256adbb7d218b1de40f5e3cca0905a45aaeacb
+          dir="$RUNNER_TEMP/xdirvs-source"
+          git init "$dir"
+          git -C "$dir" remote add origin https://github.com/AminMGMT/BackPack.git
+          git -C "$dir" fetch --depth=1 origin "$commit"
+          git -C "$dir" checkout --detach "$commit"
+          test "$(git -C "$dir" rev-parse HEAD)" = "$commit"
+          cd "$dir"
+          go mod download
+          go mod verify
+          CGO_ENABLED=0 go build -buildvcs=false -trimpath -tags netgo,osusergo -ldflags '-s -w' -o "$RUNNER_TEMP/mekrov-xdirvs-test" .
+          "$RUNNER_TEMP/mekrov-xdirvs-test" -v
+          printf 'XDI_BACKPACK_TEST_BINARY=%s\n' "$RUNNER_TEMP/mekrov-xdirvs-test" >> "$GITHUB_ENV"
       - name: Verify the embedded public release key
         run: |
           python3 - <<'PYKEY'

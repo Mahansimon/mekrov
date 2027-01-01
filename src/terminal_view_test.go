@@ -7,7 +7,7 @@ import (
 )
 
 func TestHomeActionsStableAndUnique(t *testing.T) {
-	expected := []string{"Create Server", "Create Client", "Manage Tunnels", "Smart Tunneling", "Gaming Mode", "Benchmark", "TUN Network", "FRP Port Forwarding", "Doctor & Settings", "Live Analytics", "Backup & Restore", "Update Mekrov"}
+	expected := []string{"Create Server", "Create Client", "Manage Tunnels", "Smart Tunneling", "Gaming Mode", "Benchmark", "TUN Network", "FRP Port Forwarding", "Doctor & Settings", "Live Analytics", "Backup & Restore", "Update Mekrov", "Connection Test", "Mekrov xDiRvs"}
 	n := 0
 	for _, s := range homeSections {
 		for _, o := range s.rows {

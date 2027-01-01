@@ -351,3 +351,56 @@ func TestPinnedUpdateTrustAndExplicitOverride(t *testing.T) {
 		t.Fatal("unsafe symlink accepted")
 	}
 }
+
+func TestUpdateXDIRVSGenerationAndLegacyRollback(t *testing.T) {
+	root := t.TempDir()
+	owner := uint32(os.Geteuid())
+	dest, stage, previous := filepath.Join(root, "mekrov"), filepath.Join(root, "stage"), filepath.Join(root, "previous")
+	writeBundleFixture(t, dest, "old", true)
+	writeBundleFixture(t, stage, "new", true)
+	file := filepath.Join(stage, "mekrov-xdirvs")
+	if err := os.WriteFile(file, []byte("upstream xDi"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	// An extra runtime component cannot silently bypass the manifest.
+	if err := ensureBundleManifest(stage, owner, false); err == nil {
+		t.Fatal("untracked xDiRvs binary accepted")
+	}
+	manifest, err := bundleManifest(stage, owner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(filepath.Join(stage, updateManifest), manifest, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err = ensureBundleManifest(stage, owner, false); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.Remove(file); err != nil {
+		t.Fatal(err)
+	}
+	if err = ensureBundleManifest(stage, owner, false); err == nil {
+		t.Fatal("removed xDiRvs binary accepted")
+	}
+	if err = os.WriteFile(file, []byte("upstream xDi"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err = installBundleSwap(dest, stage, previous, owner); err != nil {
+		t.Fatal(err)
+	}
+	if err = ensureBundleManifest(dest, owner, false); err != nil {
+		t.Fatal(err)
+	}
+	if err = ensureBundleManifest(previous, owner, false); err != nil {
+		t.Fatal("legacy generation:", err)
+	}
+	if err = rollbackBundleSwap(dest, previous, owner); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = os.Stat(filepath.Join(dest, "mekrov-xdirvs")); !os.IsNotExist(err) {
+		t.Fatal("legacy restore did not remove new binary")
+	}
+	if err = ensureBundleManifest(previous, owner, false); err != nil {
+		t.Fatal("new retained generation:", err)
+	}
+}

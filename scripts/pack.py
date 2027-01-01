@@ -3,13 +3,13 @@ import argparse,base64,hashlib,tarfile,io,lzma,struct
 parser=argparse.ArgumentParser(description="Build an offline native Mekrov installer")
 parser.add_argument("--arch",choices=("amd64","arm64"),default="amd64")
 args=parser.parse_args()
-version="0.2.19"
+version="0.2.20"
 uname_arch,elf_machine,suffix={"amd64":("x86_64",62,""),"arm64":("aarch64",183,"-arm64")}[args.arch]
 filename=f"Mekrov-{version}{suffix}.sh"
 p=Path("payload")
-assert all((p/x).is_file() for x in ('mekrov','frpc','frps','README.txt','BUILD-MANIFEST.txt'))
+assert all((p/x).is_file() for x in ('mekrov','frpc','frps','mekrov-xdirvs','README.txt','BUILD-MANIFEST.txt','XDIRVS-SOURCE.txt'))
 # Reject mixed-architecture bundles before hashing or publishing.
-for binary in ("mekrov","frpc","frps"):
+for binary in ("mekrov","frpc","frps","mekrov-xdirvs"):
  with (p/binary).open("rb") as f: header=f.read(64)
  if len(header)<64 or header[:6]!=b"\x7fELF\x02\x01" or struct.unpack_from("<H",header,18)[0]!=elf_machine:
   raise SystemExit(f"{binary} is not a Linux {args.arch} ELF64 executable")
@@ -19,11 +19,11 @@ buf=io.BytesIO()
 with tarfile.open(fileobj=buf,mode="w",format=tarfile.PAX_FORMAT) as tar:
  for f in sorted(files):
   a=f.relative_to(p).as_posix()
-  ti=tar.gettarinfo(str(f),arcname=a);ti.uid=0;ti.gid=0;ti.uname="root";ti.gname="root";ti.mode=0o755 if a in ("mekrov","frpc","frps") else 0o644
+  ti=tar.gettarinfo(str(f),arcname=a);ti.uid=0;ti.gid=0;ti.uname="root";ti.gname="root";ti.mode=0o755 if a in ("mekrov","frpc","frps","mekrov-xdirvs") else 0o644
   with f.open("rb") as h:tar.addfile(ti,h)
 blob=lzma.compress(buf.getvalue(),preset=6)
 digest=hashlib.sha256(blob).hexdigest()
-hashes={a:hashlib.sha256((p/a).read_bytes()).hexdigest() for a in ('mekrov','frpc','frps')}
+hashes={a:hashlib.sha256((p/a).read_bytes()).hexdigest() for a in ('mekrov','frpc','frps','mekrov-xdirvs')}
 head=r'''#!/usr/bin/env bash
 # Mekrov Tunnel Engine MEKROV_VERSION — standalone offline Linux MEKROV_UNAME installer.
 set -euo pipefail
@@ -42,13 +42,14 @@ printf '%s  %s\n' 'ARCHIVE_HASH' "$work/payload.tar.xz" | sha256sum -c --status 
 mkdir "$work/files"; tar -xJf "$work/payload.tar.xz" -C "$work/files" --no-same-owner --no-same-permissions
 (
  cd "$work/files"
- printf '%s  %s\n' 'MEKROV_HASH' mekrov 'FRPC_HASH' frpc 'FRPS_HASH' frps | sha256sum -c --status
+ printf '%s  %s\n' 'MEKROV_HASH' mekrov 'FRPC_HASH' frpc 'FRPS_HASH' frps 'XDI_HASH' mekrov-xdirvs | sha256sum -c --status
 ) || die "Binary checksum mismatch"
-chmod 755 "$work/files/mekrov" "$work/files/frpc" "$work/files/frps"
+chmod 755 "$work/files/mekrov" "$work/files/frpc" "$work/files/frps" "$work/files/mekrov-xdirvs"
 if [[ "${1:-}" == "--verify-bundle" ]]; then
  "$work/files/mekrov" --version
  "$work/files/frps" --version
  "$work/files/frpc" --version
+ "$work/files/mekrov-xdirvs" -v
  printf 'All payload and component checksums verified.\n'; exit 0
 fi
 if [[ "${1:-}" == "--version" ]]; then "$work/files/mekrov" --version; exit 0; fi
@@ -60,7 +61,7 @@ dest=/opt/mekrov; link=/usr/local/bin/mekrov; marker="$dest/.mekrov-owned"
 [[ ! -L "$dest" && ! -L "$marker" ]] || die "Refusing symlink directory or marker $dest"
 if [[ -e "$dest" && ! -f "$marker" ]]; then die "Existing installation path is not manager-owned"; fi
 if [[ -e "$link" || -L "$link" ]]; then [[ -L "$link" && "$(readlink "$link")" == "$dest/mekrov" ]] || die "Command mekrov already belongs to another installation"; fi
-for d in /etc/mekrov /etc/mekrov-frp /var/lib/mekrov; do
+for d in /etc/mekrov /etc/mekrov-frp /etc/mekrov-xdirvs /var/lib/mekrov; do
  [[ ! -L "$d" ]] || die "Refusing symlink directory $d"
  if [[ -e "$d" && ! -f "$marker" ]]; then die "Existing directory $d is not manager-owned"; fi
 done
@@ -89,7 +90,7 @@ for f in "$budget_service" "$budget_timer"; do
   printf 'Mekrov: boot profile unit not manager-owned; leaving unchanged: %s\n' "$f" >&2
  fi
 done
-if [[ ! -f "$marker" || "$(cat "$marker")" != "ARCHIVE_HASH" ]] || ! cmp -s "$work/files/mekrov" "$dest/mekrov" || ! cmp -s "$work/files/frpc" "$dest/frpc" || ! cmp -s "$work/files/frps" "$dest/frps"; then
+if [[ ! -f "$marker" || "$(cat "$marker")" != "ARCHIVE_HASH" ]] || ! cmp -s "$work/files/mekrov" "$dest/mekrov" || ! cmp -s "$work/files/frpc" "$dest/frpc" || ! cmp -s "$work/files/frps" "$dest/frps" || ! cmp -s "$work/files/mekrov-xdirvs" "$dest/mekrov-xdirvs"; then
  stage="$(mktemp -d /opt/.mekrov-stage.XXXXXX)"
  cp -a "$work/files/." "$stage/"
  printf '%s\n' 'ARCHIVE_HASH' > "$stage/.mekrov-owned"
@@ -98,12 +99,12 @@ if [[ ! -f "$marker" || "$(cat "$marker")" != "ARCHIVE_HASH" ]] || ! cmp -s "$wo
  : > "$stage/.budget-persist-v1"
  (
   cd "$stage"
-  sha256sum mekrov frpc frps .mekrov-owned > .mekrov-binaries.sha256
+  sha256sum mekrov frpc frps .mekrov-owned mekrov-xdirvs > .mekrov-binaries.sha256
  )
  chown -R root:root "$stage"
  find "$stage" -type d -exec chmod 755 {} +
  find "$stage" -type f -exec chmod 644 {} +
- chmod 755 "$stage/mekrov" "$stage/frpc" "$stage/frps"
+ chmod 755 "$stage/mekrov" "$stage/frpc" "$stage/frps" "$stage/mekrov-xdirvs"
  chmod 600 "$stage/.mekrov-owned" "$stage/.mekrov-binaries.sha256"
  # Verified payload performs atomic directory exchange and retains the prior
  # bundle. A failed stage is retained only for precise recovery/inspection.
@@ -210,7 +211,7 @@ case "${1:-}" in
  *) "$link" ;;
 esac
 '''
-foot=foot.replace("ARCHIVE_HASH",digest).replace("MEKROV_HASH",hashes["mekrov"]).replace("FRPC_HASH",hashes["frpc"]).replace("FRPS_HASH",hashes["frps"])
+foot=foot.replace("ARCHIVE_HASH",digest).replace("MEKROV_HASH",hashes["mekrov"]).replace("FRPC_HASH",hashes["frpc"]).replace("FRPS_HASH",hashes["frps"]).replace("XDI_HASH",hashes["mekrov-xdirvs"])
 head=head.replace("MEKROV_VERSION",version).replace("MEKROV_UNAME",uname_arch)
 foot=foot.replace("MEKROV_FILENAME",filename)
 out=Path(filename)

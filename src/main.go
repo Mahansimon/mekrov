@@ -1200,7 +1200,7 @@ func menu() {
 		redraw()
 		ns := names()
 		drawHome(len(ns), len(frpNames()), homeSnapshot(ns))
-		v, e := choose("Select [0–12]", "0", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12")
+		v, e := choose("Select [0–14]", "0", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14")
 		if e != nil || v == "0" {
 			return
 		}
@@ -1280,6 +1280,10 @@ func menu() {
 			e = backupMenu()
 		case "12":
 			e = updateMenu()
+		case "13":
+			e = connectionTestMenu()
+		case "14":
+			e = backpackAdapterMenu()
 		}
 		if e != nil {
 			text("  "+e.Error(), "red")

@@ -382,7 +382,15 @@ func bundleManifest(dir string, owner uint32) ([]byte, error) {
 		return nil, err
 	}
 	var manifest bytes.Buffer
-	for _, name := range updateComponents {
+	components := append([]string(nil), updateComponents...)
+	// Generations before xDiRvs have no such component. When present it is
+	// part of the exact immutable manifest and cannot be silently omitted.
+	if _, err := os.Lstat(filepath.Join(dir, "mekrov-xdirvs")); err == nil {
+		components = append(components, "mekrov-xdirvs")
+	} else if !os.IsNotExist(err) {
+		return nil, err
+	}
+	for _, name := range components {
 		path := filepath.Join(dir, name)
 		if err := ownedUpdatePath(path, owner, false); err != nil {
 			return nil, err
@@ -602,7 +610,7 @@ func withBundleLock(action func() error) error {
 }
 func configurationFingerprint() (string, error) {
 	h := sha256.New()
-	for _, root := range []string{configRoot, frpRoot} {
+	for _, root := range []string{configRoot, frpRoot, xdiRoot} {
 		if _, err := os.Lstat(root); os.IsNotExist(err) {
 			continue
 		} else if err != nil {
@@ -722,15 +730,22 @@ func commitBundleCLI(stage string) error {
 type updateService struct {
 	name string
 	frp  bool
+	xdi  bool
 }
 
 func (s updateService) unit() string {
+	if s.xdi {
+		return xdiUnit(s.name)
+	}
 	if s.frp {
 		return frpUnit(s.name)
 	}
 	return unit(s.name)
 }
 func (s updateService) executable() (string, error) {
+	if s.xdi {
+		return "mekrov-xdirvs", nil
+	}
 	if !s.frp {
 		return "mekrov", nil
 	}
@@ -751,6 +766,9 @@ func updateServices() []updateService {
 	for _, n := range frpNames() {
 		out = append(out, updateService{name: n, frp: true})
 	}
+	for _, n := range xdiNames() {
+		out = append(out, updateService{name: n, xdi: true})
+	}
 	return out
 }
 func allUpdateServices() ([]updateService, error) {
@@ -759,7 +777,7 @@ func allUpdateServices() ([]updateService, error) {
 	for _, s := range out {
 		seen[s] = true
 	}
-	lines, err := quickStatusCommand("systemctl", "list-units", "--all", "--type=service", "--plain", "--no-legend", "mekrov@*.service", "mekrov-frp@*.service")
+	lines, err := quickStatusCommand("systemctl", "list-units", "--all", "--type=service", "--plain", "--no-legend", "mekrov@*.service", "mekrov-frp@*.service", "mekrov-xdirvs@*.service")
 	if err != nil {
 		return nil, fmt.Errorf("cannot enumerate installed tunnel services: %w", err)
 	}
@@ -771,6 +789,9 @@ func allUpdateServices() ([]updateService, error) {
 		unitName := fields[0]
 		var s updateService
 		switch {
+		case strings.HasPrefix(unitName, "mekrov-xdirvs@"):
+			s.xdi = true
+			s.name = strings.TrimSuffix(strings.TrimPrefix(unitName, "mekrov-xdirvs@"), ".service")
 		case strings.HasPrefix(unitName, "mekrov-frp@"):
 			s.frp = true
 			s.name = strings.TrimSuffix(strings.TrimPrefix(unitName, "mekrov-frp@"), ".service")
@@ -828,6 +849,11 @@ func unitBinaryGeneration(s updateService) (generation string, err error) {
 	return "", errors.New("running binary generation cannot be verified")
 }
 func safeToRollbackBundles() error {
+	if len(xdiNames()) > 0 {
+		if _, err := os.Stat(filepath.Join(updatePrevious, "mekrov-xdirvs")); err != nil {
+			return errors.New("retained bundle has no xDiRvs engine; remove only test xDiRvs profiles before rolling back")
+		}
+	}
 	if err := verifyUnchangedConfiguration(); err != nil {
 		return err
 	}
@@ -844,6 +870,27 @@ func safeToRollbackBundles() error {
 	return nil
 }
 func waitUpdatedUnit(s updateService) error {
+	if s.xdi {
+		deadline := time.Now().Add(14 * time.Second)
+		consecutive := 0
+		for time.Now().Before(deadline) {
+			gen, err := unitBinaryGeneration(s)
+			if err == nil && gen == "current" {
+				if _, err = xdiStatus(s.name); err == nil {
+					consecutive++
+					if consecutive >= 3 {
+						return nil
+					}
+				} else {
+					consecutive = 0
+				}
+			} else {
+				consecutive = 0
+			}
+			time.Sleep(500 * time.Millisecond)
+		}
+		return errors.New("xDiRvs daemon did not become locally ready")
+	}
 	if s.frp {
 		c, err := loadFRP(s.name)
 		if err != nil {

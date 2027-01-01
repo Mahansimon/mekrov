@@ -169,7 +169,7 @@ func openNativePacket(c Config, local net.IP, port int, peer *net.UDPAddr) (*nat
 	port = bound.(*unix.SockaddrInet4).Port
 	wire, err := openNativeEthernet(c, ip, port, peer)
 	if err != nil {
-		return nil, fmt.Errorf("AF_PACKET Ethernet socket (requires CAP_NET_RAW): %w", err)
+		return nil, fmt.Errorf("Ethernet carrier startup: %w", err)
 	}
 	p := &nativePacketConn{wire: wire, local: &net.UDPAddr{IP: append(net.IP(nil), ip...), Port: port}, peer: peer, reserveFD: fd}
 	var seed [4]byte
