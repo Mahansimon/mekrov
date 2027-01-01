@@ -8,24 +8,23 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
 
 // Reserve a complete prospective test range in both socket families and
 // release before actual engine startup. No external network or host settings.
+var connectionFixtureSequence atomic.Uint32
+
 func connectionTestBase(t *testing.T) int {
 	t.Helper()
-	for tries := 0; tries < 50; tries++ {
-		seed, err := net.Listen("tcp", "127.0.0.1:0")
-		if err != nil {
-			t.Fatal(err)
-		}
-		base := seed.Addr().(*net.TCPAddr).Port
-		seed.Close()
-		if base+3*len(connectionCases)-1 > 65535 {
-			continue
-		}
+	// Other regression cases deliberately create thousands of ephemeral sockets.
+	// Do not sample a contiguous 45-port fixture from the same ephemeral range.
+	// Use a checked, rotating, non-ephemeral range on ordinary Linux and reserve
+	// every TCP/UDP candidate before returning it.
+	for tries := 0; tries < 300; tries++ {
+		base := 12000 + int(connectionFixtureSequence.Add(1)%300)*64
 		var held []interface{ Close() error }
 		ok := true
 		for i := 0; i < 3*len(connectionCases); i++ {
@@ -53,6 +52,7 @@ func connectionTestBase(t *testing.T) int {
 	t.Fatal("no free local fixture range")
 	return 0
 }
+
 func connectionFixture(t *testing.T, host string, ids []string) (connectionPlan, Config) {
 	t.Helper()
 	base := connectionTestBase(t)
