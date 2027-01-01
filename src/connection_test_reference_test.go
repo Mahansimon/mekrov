@@ -70,12 +70,26 @@ func TestCheckActualReferenceEngine(t *testing.T) {
 			if !checkWaitPeer(ctx, connectionPlan{Version: p.Version, Build: p.Build, ID: p.ID, Host: p.Host, Base: p.Base, Token: p.Token, Cert: p.Cert, Noise: p.Noise, Cases: []string{id}}) {
 				t.Fatal("no peer")
 			}
+			// The foreign board receives a real authenticated connecting row
+			// even before the first timed echo; no fabricated success count.
+			pending := connectionBoardReport{Rows: []connectionBoardRow{{ID: id, Status: "testing", Phase: "connecting", Total: 300}}, Stage: "Checking stability", Sequence: 1}
+			if !checkNotifyRemote(ctx, p, pending, false, id) {
+				t.Fatal("initial zero-echo report not acknowledged")
+			}
+			select {
+			case got := <-report:
+				if got.Sequence != 1 || got.Rows[0].OK != 0 || got.Rows[0].Phase != "connecting" {
+					t.Fatal(got)
+				}
+			case <-time.After(3 * time.Second):
+				t.Fatal("no initial progress report")
+			}
 			var events int
 			r := checkMeasure(ctx, p, c, "stability", func(connectionBoardRow) { events++ })
 			if r.Status != "ok" || r.OK != 300 || r.Total != 300 || events < 300 {
 				t.Fatalf("%+v / events %d", r, events)
 			}
-			bp := connectionBoardReport{Rows: []connectionBoardRow{r}, Stage: "Final result", Final: true}
+			bp := connectionBoardReport{Rows: []connectionBoardRow{r}, Stage: "Final result", Final: true, Sequence: 2}
 			if !checkNotifyRemote(ctx, p, bp, false) {
 				t.Fatal("result report not acknowledged")
 			}
@@ -239,5 +253,28 @@ func TestCheckActualAllRegularReferenceCarriers(t *testing.T) {
 			}
 			t.Logf("Actual upstream echo through %s verified", c.ID)
 		})
+	}
+}
+
+func TestCheckActualUnreachableShowsConnectingNoFakeEcho(t *testing.T) {
+	bin := os.Getenv("MEKROV_MEASURE_TEST_BINARY")
+	if bin == "" {
+		t.Skip("actual upstream helper not supplied")
+	}
+	old := checkHelperBinary
+	checkHelperBinary = bin
+	defer func() { checkHelperBinary = old }()
+	p, _ := connectionFixture(t, "127.0.0.1", []string{"mekrov-tcp"})
+	c, _, _ := connectionCaseByID("mekrov-tcp")
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	connecting := false
+	r := checkMeasure(ctx, p, c, "stability", func(row connectionBoardRow) {
+		if row.Phase == "connecting" && row.Total == 60 && row.OK == 0 {
+			connecting = true
+		}
+	})
+	if !connecting || r.Status != "down" || r.OK != 0 || r.Down != 0 || r.Up != 0 {
+		t.Fatalf("connecting=%v result=%+v", connecting, r)
 	}
 }

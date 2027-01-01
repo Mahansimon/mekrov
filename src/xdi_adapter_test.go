@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 func xdiTestConfig(t *testing.T) XDIConfig {
@@ -203,5 +204,47 @@ func TestXDITemporaryRuntimeBound(t *testing.T) {
 	ordinary, err := xdiUnitText(c)
 	if err != nil || strings.Contains(ordinary, "RuntimeMaxSec") || !strings.Contains(ordinary, "Restart=on-failure") {
 		t.Fatal("ordinary service behavior changed", err)
+	}
+}
+
+func TestXDITemporaryProcessReadiness(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	states := []xdiTestServiceState{
+		{active: "activating", sub: "start"},
+		{active: "active", sub: "running", pid: 40},
+		{active: "active", sub: "running", pid: 41},
+		{active: "active", sub: "running", pid: 41},
+	}
+	i := 0
+	if err := waitXDITestProcess(ctx, time.Millisecond, func() (xdiTestServiceState, error) {
+		s := states[i]
+		i++
+		return s, nil
+	}); err != nil || i != len(states) {
+		t.Fatalf("stable running process required: samples=%d err=%v", i, err)
+	}
+	err := waitXDITestProcess(ctx, time.Millisecond, func() (xdiTestServiceState, error) {
+		return xdiTestServiceState{active: "failed", sub: "failed", result: "exit-code", mainStatus: "1"}, nil
+	})
+	if err == nil || !strings.Contains(err.Error(), "result=exit-code main-exit=1") {
+		t.Fatalf("lost startup failure evidence: %v", err)
+	}
+	timeoutCtx, stop := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer stop()
+	err = waitXDITestProcess(timeoutCtx, time.Millisecond, func() (xdiTestServiceState, error) {
+		return xdiTestServiceState{active: "activating", sub: "start"}, nil
+	})
+	if err == nil || !strings.Contains(err.Error(), "state=activating/start") {
+		t.Fatalf("non-running process accepted: %v", err)
+	}
+}
+
+func TestXDITemporaryStartupDetailBounded(t *testing.T) {
+	token := "sensitive-test-token"
+	detail := xdiTestDetail(token, "exit-code "+token+" "+strings.Repeat("علت", 300), strings.Repeat("گزارش", 300)+" latest error "+token)
+	if len(detail) > 900 || !utf8.ValidString(detail) ||
+		strings.Contains(detail, token) || !strings.Contains(detail, "exit-code") || !strings.Contains(detail, "latest error [REDACTED]") {
+		t.Fatalf("invalid bounded detail: length=%d detail=%s", len(detail), detail)
 	}
 }

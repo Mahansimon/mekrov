@@ -53,7 +53,7 @@ var connectionCases = []connectionCase{
 	{ID: "xdi-rvs", Protocol: "tcp", XDI: true},
 }
 
-const connectionPlanVersion = 2
+const connectionPlanVersion = 3
 
 type connectionPlan struct {
 	Version      int      `json:"v"`
@@ -66,6 +66,8 @@ type connectionPlan struct {
 	Noise        string   `json:"noise"`
 	Cases        []string `json:"cases"`
 	EthernetPeer string   `json:"ethernetPeer,omitempty"`
+	XDIPeerIP    string   `json:"xdiPeerIP,omitempty"`
+	XDILogicalID int      `json:"xdiLogicalID,omitempty"`
 	Gaming       bool     `json:"gaming,omitempty"`
 }
 
@@ -105,6 +107,18 @@ func (p connectionPlan) validate() error {
 			return errors.New("invalid/duplicate test case")
 		}
 		seen[id] = true
+		if c.XDI {
+			host := p.XDIPeerIP
+			if host == "" {
+				host = p.Host
+			}
+			if !xdiIP(host, false) {
+				return errors.New("xDiRvs Connection Test requires a unicast literal Iran IP")
+			}
+			if p.XDILogicalID < 1024 || p.XDILogicalID > 65535 {
+				return errors.New("xDiRvs Connection Test requires an independent logical ID")
+			}
+		}
 		if c.Ethernet {
 			server, other := net.ParseIP(p.Host), net.ParseIP(p.EthernetPeer)
 			if server.To4() == nil || other.To4() == nil || server.Equal(other) || server.IsUnspecified() || other.IsUnspecified() || server.IsMulticast() || other.IsMulticast() || server.Equal(net.IPv4bcast) || other.Equal(net.IPv4bcast) {
@@ -212,6 +226,46 @@ func connectionFRPConfig(p connectionPlan, c connectionCase, role, key string) F
 	return FRPConfig{Name: p.ID + "-" + c.ID, Role: role, Host: p.Host, Control: ctrl, Published: pub, Target: target, Protocol: c.Protocol, Carrier: c.FRP, Token: base64.RawURLEncoding.EncodeToString(connectionKey(p, c, "carrier")), CertPEM: p.Cert, KeyPEM: key, PublishHost: "127.0.0.1"}
 }
 
+// Retain bounded, test-only adapter evidence without flooding the interactive table.
+type connectionTestTail struct {
+	mu     sync.Mutex
+	data   []byte
+	secret string
+}
+
+func (t *connectionTestTail) Write(p []byte) (int, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	const capBytes = 4096
+	if len(p) >= capBytes {
+		t.data = append(t.data[:0], p[len(p)-capBytes:]...)
+	} else {
+		if len(t.data)+len(p) > capBytes {
+			off := len(t.data) + len(p) - capBytes
+			copy(t.data, t.data[off:])
+			t.data = t.data[:len(t.data)-off]
+		}
+		t.data = append(t.data, p...)
+	}
+	return len(p), nil
+}
+func (t *connectionTestTail) evidence() string {
+	if t == nil {
+		return ""
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	v := string(t.data)
+	if t.secret != "" {
+		v = strings.ReplaceAll(v, t.secret, "[REDACTED]")
+	}
+	lines := strings.Split(strings.TrimSpace(v), "\n")
+	if len(lines) > 3 {
+		lines = lines[len(lines)-3:]
+	}
+	return checkBoundDetail(strings.Join(lines, "; "))
+}
+
 type connectionInstance struct {
 	engine          *Engine
 	process         *exec.Cmd
@@ -221,6 +275,7 @@ type connectionInstance struct {
 	directory       string
 	externalClose   func() error
 	externalFailure func() error
+	testTail        *connectionTestTail
 }
 
 func (i *connectionInstance) close() (cleanup error) {
@@ -315,14 +370,15 @@ func startConnectionInstance(ctx context.Context, p connectionPlan, c connection
 			cmd.Env = append(cmd.Env, entry)
 		}
 	}
-	cmd.Stdout = io.Discard
-	cmd.Stderr = io.Discard
+	tail := &connectionTestTail{secret: f.Token}
+	cmd.Stdout = tail
+	cmd.Stderr = tail
 	if err = cmd.Start(); err != nil {
 		cancel()
 		os.RemoveAll(dir)
 		return nil, err
 	}
-	inst := &connectionInstance{process: cmd, directory: dir, cancel: cancel, done: make(chan struct{})}
+	inst := &connectionInstance{process: cmd, directory: dir, cancel: cancel, done: make(chan struct{}), testTail: tail}
 	go func() { inst.processErr = cmd.Wait(); close(inst.done) }()
 	return inst, nil
 }

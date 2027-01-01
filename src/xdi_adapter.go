@@ -5,6 +5,7 @@ package main
 // status code. No upstream AGPL code is linked into the native engine.
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -20,6 +21,7 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unicode/utf8"
 )
 
 const xdiRoot = "/etc/mekrov-xdirvs"
@@ -533,6 +535,125 @@ func waitXDIStartup(c XDIConfig) error {
 	}
 	return errors.New("xDiRvs did not reach listener/retry-loop readiness")
 }
+
+// Test instances use an application-level authenticated echo for actual
+// readiness. The upstream engine-control socket is best-effort, and the
+// journal can be delayed or rate limited. Neither is sufficient to prove or
+// disprove reachability. Start the isolated test once systemd holds a live
+// process; keep the stricter ordinary tunnel installation check unchanged.
+type xdiTestServiceState struct {
+	active, sub, result, mainStatus string
+	pid                             int
+}
+
+func xdiTestUnitState(name string) (xdiTestServiceState, error) {
+	if !safeName.MatchString(name) {
+		return xdiTestServiceState{}, errors.New("invalid xDiRvs test name")
+	}
+	out, err := quickStatusCommand("systemctl", "show", xdiUnit(name), "--property=ActiveState,SubState,Result,MainPID,ExecMainStatus")
+	if err != nil {
+		return xdiTestServiceState{}, err
+	}
+	values := make(map[string]string)
+	for _, line := range strings.Split(out, "\n") {
+		if k, v, ok := strings.Cut(line, "="); ok {
+			values[k] = strings.TrimSpace(v)
+		}
+	}
+	pid, _ := strconv.Atoi(values["MainPID"])
+	return xdiTestServiceState{active: values["ActiveState"], sub: values["SubState"], result: values["Result"], mainStatus: values["ExecMainStatus"], pid: pid}, nil
+}
+
+func (s xdiTestServiceState) description() string {
+	return fmt.Sprintf("state=%s/%s result=%s main-exit=%s", s.active, s.sub, s.result, s.mainStatus)
+}
+
+// Two consecutive matching process IDs distinguish successfully launched
+// tests from a process that immediately exits. Do not falsely classify a
+// reachable carrier as SKIPPED merely because a diagnostic socket is absent.
+func waitXDITestProcess(ctx context.Context, interval time.Duration, sample func() (xdiTestServiceState, error)) error {
+	lastPID := 0
+	lastDetail := "no systemd service state received"
+	for ctx.Err() == nil {
+		s, err := sample()
+		if err != nil {
+			lastPID = 0
+			lastDetail = err.Error()
+		} else {
+			lastDetail = s.description()
+			if s.active == "failed" || s.active == "inactive" && s.pid == 0 {
+				return fmt.Errorf("xDiRvs test process exited: %s", lastDetail)
+			}
+			if s.active == "active" && s.sub == "running" && s.pid > 0 {
+				if lastPID == s.pid {
+					return nil
+				}
+				lastPID = s.pid
+			} else {
+				lastPID = 0
+			}
+		}
+		timer := time.NewTimer(interval)
+		select {
+		case <-ctx.Done():
+		case <-timer.C:
+		}
+		timer.Stop()
+	}
+	return fmt.Errorf("xDiRvs temporary process did not start: %s", lastDetail)
+}
+
+// The unit is uniquely named and newly created; limit the evidence to this
+// test's startup window and remove the private pairing token before displaying
+// it on either peer. Capture evidence before the temporary unit is removed.
+func xdiTestStartupError(c XDIConfig, startedAt time.Time, cause error) error {
+	detail := strings.TrimSpace(cause.Error())
+	if s, err := xdiTestUnitState(c.Name); err == nil {
+		detail += "\n" + s.description()
+	}
+	out, _ := quickStatusCommand("journalctl", "-u", xdiUnit(c.Name), "--since", startedAt.UTC().Format("2006-01-02 15:04:05 UTC"), "-n", "12", "--no-pager", "-o", "cat")
+	if strings.TrimSpace(out) == "-- No entries --" {
+		out = ""
+	}
+	return errors.New(xdiTestDetail(c.Token, detail, out))
+}
+
+// Relay reports enforce a 1024-byte limit on each row detail. Keep the
+// startup cause and newest available service evidence within that budget.
+func xdiTestDetail(token, cause, evidence string) string {
+	const limit = 900
+	scrub := func(s string) string {
+		if token != "" {
+			s = strings.ReplaceAll(s, token, "[REDACTED]")
+		}
+		return strings.TrimSpace(safeLog(s))
+	}
+	prefix := func(s string, n int) string {
+		if len(s) <= n {
+			return s
+		}
+		n -= len("…")
+		for n > 0 && !utf8.RuneStart(s[n]) {
+			n--
+		}
+		return s[:n] + "…"
+	}
+	cause, evidence = scrub(cause), scrub(evidence)
+	if evidence == "" {
+		return prefix(cause, limit)
+	}
+	cause = prefix(cause, limit/2)
+	remaining := limit - len(cause) - 1
+	if len(evidence) > remaining {
+		i := len(evidence) - remaining + len("…")
+		for i < len(evidence) && !utf8.RuneStart(evidence[i]) {
+			i++
+		}
+		evidence = "…" + evidence[i:]
+	}
+	return cause + "\n" + evidence
+}
+
 func installXDI(c XDIConfig, ephemeral bool) error {
 	if e := c.validate(); e != nil {
 		return e
@@ -633,8 +754,20 @@ func installXDI(c XDIConfig, ephemeral bool) error {
 		}
 	}
 	startAttempted = true
+	startedAt := time.Now()
 	if e = sys("start", xdiUnit(c.Name)); e != nil {
+		if ephemeral {
+			return fail(xdiTestStartupError(c, startedAt, e))
+		}
 		return fail(e)
+	}
+	if ephemeral {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		if e = waitXDITestProcess(ctx, 350*time.Millisecond, func() (xdiTestServiceState, error) { return xdiTestUnitState(c.Name) }); e != nil {
+			return fail(xdiTestStartupError(c, startedAt, e))
+		}
+		return nil
 	}
 	if e = waitXDIStartup(c); e != nil {
 		return fail(fmt.Errorf("%w\n%s", e, xdiJournal(c)))

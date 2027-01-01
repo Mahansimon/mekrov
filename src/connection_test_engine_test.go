@@ -70,6 +70,7 @@ func TestConnectionPlanRoundTrip(t *testing.T) {
 	}
 	p, master := connectionFixture(t, "192.0.2.10", ids)
 	p.EthernetPeer = "198.51.100.20"
+	p.XDILogicalID = 54321
 	link, err := encodeConnectionPlan(p)
 	if err != nil {
 		t.Fatal(err)
@@ -81,7 +82,7 @@ func TestConnectionPlanRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if restored.EthernetPeer != p.EthernetPeer || len(restored.Cases) != len(ids) {
+	if restored.XDILogicalID != p.XDILogicalID || restored.EthernetPeer != p.EthernetPeer || len(restored.Cases) != len(ids) {
 		t.Fatal("lost case list")
 	}
 	occupied := map[int]bool{}

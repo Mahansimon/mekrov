@@ -190,43 +190,16 @@ func homeSectionLines(s homeSection, width int) []homeLine {
 	return lines
 }
 
-// On landscape/wide terminals the menu is a compact grid of four ordered
-// groups. On portrait terminals it is an intact, single-column numbered list.
-// IDs and action labels are unchanged in both presentations.
+// The home menu is always an intact, single-column numbered list, including
+// on wide and landscape terminals. Keep the visual order identical to the
+// action IDs; avoid moving later actions beside earlier sections.
 func homeMenuLines(width int) []homeLine {
 	content := width - 2
 	indent := homeSpaces(2)
 	var lines []homeLine
-	if width >= 60 {
-		const gap = 3
-		leftWidth := (content - gap) / 2
-		rightWidth := content - gap - leftWidth
-		for i := 0; i < len(homeSections); i += 2 {
-			if i != 0 {
-				lines = append(lines, homePlain(""))
-			}
-			left := homeSectionLines(homeSections[i], leftWidth)
-			right := homeSectionLines(homeSections[i+1], rightWidth)
-			for row := 0; row < max(len(left), len(right)); row++ {
-				var l, r homeLine
-				if row < len(left) {
-					l = left[row]
-				}
-				if row < len(right) {
-					r = right[row]
-				}
-				if r.width == 0 {
-					lines = append(lines, homeJoin(indent, l))
-				} else {
-					lines = append(lines, homeJoin(indent, l, homeSpaces(leftWidth+gap-l.width), r))
-				}
-			}
-		}
-	} else {
-		for _, section := range homeSections {
-			for _, line := range homeSectionLines(section, content) {
-				lines = append(lines, homeJoin(indent, line))
-			}
+	for _, section := range homeSections {
+		for _, line := range homeSectionLines(section, content) {
+			lines = append(lines, homeJoin(indent, line))
 		}
 	}
 	lines = append(lines, homePlain(""))

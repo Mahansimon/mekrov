@@ -19,6 +19,7 @@ import (
 	"sync"
 	"syscall"
 	"time"
+	"unicode/utf8"
 )
 
 // The full probe and speed algorithms run in the separately licensed BackPack
@@ -99,7 +100,7 @@ func checkAvailable() error {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	ready := false
-	err := checkHelper(ctx, checkHelperConfig{Mode: "info"}, func(e checkEvent) { ready = e.Type == "ready" })
+	err := checkHelper(ctx, checkHelperConfig{Mode: "info"}, func(e checkEvent) { ready = e.Type == "ready" && e.Detail == "BackPack v2.2.0 measurement adapter / 2" })
 	if err != nil || !ready {
 		return errors.New("Connection Test engine missing or incompatible; install the complete matching Mekrov bundle")
 	}
@@ -114,38 +115,62 @@ func checkProbe(ctx context.Context, p connectionPlan, c connectionCase) bool {
 	err := checkHelper(pctx, cfg, func(e checkEvent) { ready = e.Type == "ready" || e.Type == "result" && e.Status == "ok" })
 	return err == nil && ready
 }
-func checkWaitPeer(ctx context.Context, p connectionPlan) bool {
+func checkWaitPeerRoutes(ctx context.Context, p connectionPlan, progress ...func(int, int, time.Duration)) []string {
+	start := time.Now()
+	attempts := 0
 	for ctx.Err() == nil {
 		var wg sync.WaitGroup
-		ready := make(chan bool, len(p.Cases))
+		ready := make(chan string, len(p.Cases))
 		for _, id := range p.Cases {
 			c, _, _ := connectionCaseByID(id)
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
 				if checkProbe(ctx, p, c) {
-					ready <- true
+					ready <- c.ID
 				}
 			}()
 		}
 		wg.Wait()
-		if len(ready) > 0 {
-			return true
+		close(ready)
+		var ids []string
+		for id := range ready {
+			ids = append(ids, id)
+		}
+		attempts += len(p.Cases)
+		if len(progress) > 0 && progress[0] != nil {
+			progress[0](attempts, len(ids), time.Since(start))
+		}
+		if len(ids) > 0 {
+			return ids
 		}
 		select {
 		case <-ctx.Done():
 		case <-time.After(time.Second):
 		}
 	}
-	return false
+	return nil
 }
-func checkNotifyRemote(ctx context.Context, p connectionPlan, r connectionBoardReport, finish bool) bool {
-	// Prefer a TCP case that actually carried verified traffic. The report is
-	// authenticated by the component; no new public control listener is opened.
+func checkWaitPeer(ctx context.Context, p connectionPlan) bool {
+	return len(checkWaitPeerRoutes(ctx, p)) > 0
+}
+func checkNotifyRemote(ctx context.Context, p connectionPlan, r connectionBoardReport, finish bool, preferred ...string) bool {
+	// Use a verified route immediately, before the first timed stability echo.
+	// Prefer TCP report delivery, then a confirmed UDP route. No new public
+	// control listener. Each attempt is bounded and authoritative.
+	good := map[string]bool{}
+	for _, id := range preferred {
+		good[id] = true
+	}
+	for _, row := range r.Rows {
+		if row.OK > 0 {
+			good[row.ID] = true
+		}
+	}
 	for _, proto := range []string{"tcp", "udp"} {
-		for _, row := range r.Rows {
-			c, _, ok := connectionCaseByID(row.ID)
-			if !ok || c.Protocol != proto || row.OK == 0 {
+		for _, id := range p.Cases {
+			c, _, ok := connectionCaseByID(id)
+			if !ok || c.Protocol != proto || !good[id] {
 				continue
 			}
 			_, pub, _ := connectionPorts(p, c)
@@ -171,10 +196,82 @@ func checkNotifyRemote(ctx context.Context, p connectionPlan, r connectionBoardR
 	}
 	return false
 }
+
+// Do not permit a verbose journal error from one failed startup to invalidate
+// the complete authenticated report. Preserve the last specific evidence.
+func checkBoundDetail(v string) string {
+	v = safeLog(v)
+	const limit = 900
+	if len(v) <= limit {
+		return v
+	}
+	head := v[:300]
+	tail := v[len(v)-(limit-305):]
+	for !utf8.ValidString(head) {
+		head = head[:len(head)-1]
+	}
+	for !utf8.ValidString(tail) {
+		tail = tail[1:]
+	}
+	return head + " … " + tail
+}
+func checkSanitizeReport(r connectionBoardReport) connectionBoardReport {
+	r.Rows = append([]connectionBoardRow(nil), r.Rows...)
+	for i := range r.Rows {
+		r.Rows[i].Detail = checkBoundDetail(r.Rows[i].Detail)
+	}
+	return r
+}
+func checkOfferLatest(ch chan connectionBoardReport, r connectionBoardReport) {
+	select {
+	case ch <- r:
+		return
+	default:
+	}
+	select {
+	case <-ch:
+	default:
+	}
+	select {
+	case ch <- r:
+	default:
+	}
+}
+func checkResultReason(p connectionPlan, r connectionBoardRow, c connectionCase, inst *connectionInstance, gaming bool) connectionBoardRow {
+	if r.Status == "down" || r.Status == "unstable" {
+		if inst != nil && inst.engine != nil {
+			stats := inst.engine.Status()
+			if stats.PeerState != "" {
+				r.Detail += "; peer state: " + stats.PeerState
+			}
+			if stats.LastFailure != "" {
+				r.Detail += "; " + stats.LastFailure
+			}
+		}
+		if inst != nil {
+			if err := inst.failure(); err != nil {
+				r.Detail += "; " + err.Error()
+			}
+			if evidence := inst.testTail.evidence(); evidence != "" {
+				r.Detail += "; " + evidence
+			}
+		}
+		if !c.XDI {
+			ctrl, _, _ := connectionPorts(p, c)
+			r.Detail += fmt.Sprintf("; control %d", ctrl)
+		}
+		if !gaming && c.Protocol == "tcp" && r.Down <= 0 && r.Up <= 0 {
+			r.Detail += "; speed not run: stability did not pass"
+		}
+	}
+	r.Detail = checkBoundDetail(strings.TrimPrefix(r.Detail, "; "))
+	return r
+}
 func checkState(rows []connectionBoardRow, id string, row connectionBoardRow) {
 	for i := range rows {
 		if rows[i].ID == id {
 			row.ID = id
+			row.Detail = checkBoundDetail(row.Detail)
 			rows[i] = row
 			return
 		}
@@ -185,8 +282,19 @@ func checkMergeSpeed(base, newer connectionBoardRow) connectionBoardRow {
 	if base.OK > 0 && base.Status == "down" {
 		base.Status = "unstable"
 	}
-	base.Down, base.Up = newer.Down, newer.Up
-	base.DownPeak, base.UpPeak = newer.DownPeak, newer.UpPeak
+	if newer.Down > 0 {
+		base.Down = newer.Down
+	}
+	if newer.Up > 0 {
+		base.Up = newer.Up
+	}
+	if newer.DownPeak > 0 {
+		base.DownPeak = newer.DownPeak
+	}
+	if newer.UpPeak > 0 {
+		base.UpPeak = newer.UpPeak
+	}
+	base.Detail = checkBoundDetail(base.Detail)
 	return base
 }
 func checkMeasure(ctx context.Context, p connectionPlan, c connectionCase, stage string, report func(connectionBoardRow)) (row connectionBoardRow) {
@@ -321,11 +429,31 @@ func runConnectionTestServer() (retErr error) {
 		return err
 	}
 	peer := ""
+	xdiPeer := ""
+	xdiLogicalID := 0
 	for _, id := range ids {
 		if id == "mekrov-ethernet" {
 			peer, err = promptHost("Foreign server IPv4", peer)
 			if err != nil {
 				return err
+			}
+		}
+		if id == "xdi-rvs" && !xdiIP(host, false) {
+			for {
+				xdiPeer, err = promptHost("Iran literal IP for xDiRvs", xdiPeer)
+				if err != nil {
+					return err
+				}
+				if xdiIP(xdiPeer, false) {
+					break
+				}
+				text("  Enter an IP address (not domain).", "red")
+			}
+		}
+		if id == "xdi-rvs" {
+			xdiLogicalID, err = pickXDITestLogicalID()
+			if err != nil {
+				return fmt.Errorf("xDiRvs test ID: %w", err)
 			}
 		}
 	}
@@ -338,7 +466,7 @@ func runConnectionTestServer() (retErr error) {
 	if err != nil {
 		return err
 	}
-	p := connectionPlan{Version: connectionPlanVersion, Build: version, ID: id, Host: host, Base: base, Token: master.Token, Cert: master.CertPEM, Noise: master.NoisePublic, Cases: ids, EthernetPeer: peer, Gaming: mode == "2"}
+	p := connectionPlan{Version: connectionPlanVersion, Build: version, ID: id, Host: host, Base: base, Token: master.Token, Cert: master.CertPEM, Noise: master.NoisePublic, Cases: ids, EthernetPeer: peer, XDIPeerIP: xdiPeer, XDILogicalID: xdiLogicalID, Gaming: mode == "2"}
 	if err = p.validate(); err != nil {
 		return err
 	}
@@ -349,7 +477,7 @@ func runConnectionTestServer() (retErr error) {
 		c, _, _ := connectionCaseByID(id)
 		port, _, _ := connectionPorts(p, c)
 		if c.XDI {
-			text("  xDiRvs: ICMP Echo", "dim")
+			text(fmt.Sprintf("  xDiRvs: ICMP Echo (test ID %d)", p.XDILogicalID), "dim")
 			continue
 		}
 		if c.Ethernet {
@@ -437,9 +565,16 @@ func runConnectionTestServer() (retErr error) {
 	fmt.Println(link)
 	text("  Waiting for the peer · Ctrl+C cancels", "gold")
 	wait, cw := context.WithTimeout(ctx, 3*time.Minute)
-	ready := checkWaitPeer(wait, p)
+	readyRoutes := checkWaitPeerRoutes(wait, p, func(attempts, ready int, elapsed time.Duration) {
+		if board.tty {
+			fmt.Printf("\r\033[2K%s", fitLabel(fmt.Sprintf("  %d probes · %d/%d verified · %s", attempts, ready, len(p.Cases), elapsed.Round(time.Second)), columns()-1))
+		}
+	})
+	if board.tty {
+		fmt.Println()
+	}
 	cw()
-	if !ready {
+	if len(readyRoutes) == 0 {
 		for _, id := range active {
 			checkState(r.Rows, id, connectionBoardRow{Status: "down", Detail: "No authenticated response from peer"})
 		}
@@ -451,6 +586,13 @@ func runConnectionTestServer() (retErr error) {
 		return nil
 	}
 	r.Stage = "Checking stability"
+	total := 60
+	if p.Gaming {
+		total = 300
+	}
+	for _, id := range active {
+		checkState(r.Rows, id, connectionBoardRow{Status: "testing", Phase: "connecting", Total: total})
+	}
 	board.draw(r, true)
 	// Independent echo runs in parallel, exactly as upstream; measured rates
 	// are deliberately scheduled one at a time to avoid self-interference.
@@ -477,34 +619,36 @@ func runConnectionTestServer() (retErr error) {
 			case <-remoteCtx.Done():
 				return
 			case report := <-remoteQueue:
-				checkNotifyRemote(remoteCtx, p, report, false)
+				checkNotifyRemote(remoteCtx, p, report, false, readyRoutes...)
 			}
 		}
 	}()
 	defer func() { stopRemote(); <-remoteDone }()
-	relay := func() {
-		snap := r
-		snap.Rows = append([]connectionBoardRow(nil), r.Rows...)
-		select {
-		case remoteQueue <- snap:
-		default:
-		}
-	}
+	relay := func() { r.Sequence++; checkOfferLatest(remoteQueue, checkSanitizeReport(r)) }
 	lastNotify := time.Time{}
 	refresh := func() {
 		board.draw(r, false)
-		if time.Since(lastNotify) > 2*time.Second {
+		if time.Since(lastNotify) >= time.Second {
 			relay()
 			lastNotify = time.Now()
 		}
 	}
+	ticker := time.NewTicker(time.Second)
+	defer ticker.Stop()
+	relay()
 	for remaining := len(active); remaining > 0; {
-		u := <-events
-		checkState(r.Rows, u.id, u.row)
-		if u.done {
-			remaining--
+		select {
+		case u := <-events:
+			if u.done {
+				remaining--
+				c, _, _ := connectionCaseByID(u.id)
+				u.row = checkResultReason(p, u.row, c, started[u.id], p.Gaming)
+			}
+			checkState(r.Rows, u.id, u.row)
+			refresh()
+		case <-ticker.C:
+			refresh()
 		}
-		refresh()
 	}
 	if !p.Gaming {
 		for i := range r.Rows {
@@ -516,13 +660,27 @@ func runConnectionTestServer() (retErr error) {
 			}
 			id := r.Rows[i].ID
 			c, _, _ := connectionCaseByID(id)
-			baseRow := r.Rows[i]
 			r.Stage = "Speed test · " + checkRowName(id)
-			r.Rows[i].Phase = "speed"
+			r.Rows[i].Phase = "speed-down"
 			board.draw(r, true)
 			relay()
-			v := checkMeasure(ctx, p, c, "speed", func(row connectionBoardRow) { r.Rows[i] = checkMergeSpeed(baseRow, row); refresh() })
-			r.Rows[i] = checkMergeSpeed(baseRow, v)
+			speedevents := make(chan update, 32)
+			go func() {
+				v := checkMeasure(ctx, p, c, "speed", func(row connectionBoardRow) { speedevents <- update{id, row, false} })
+				speedevents <- update{id, v, true}
+			}()
+			for running := true; running; {
+				select {
+				case u := <-speedevents:
+					r.Rows[i] = checkMergeSpeed(r.Rows[i], u.row)
+					refresh()
+					if u.done {
+						running = false
+					}
+				case <-ticker.C:
+					refresh()
+				}
+			}
 		}
 	}
 	for i := range r.Rows {
@@ -534,14 +692,16 @@ func runConnectionTestServer() (retErr error) {
 	}
 	r.Stage = "Final result"
 	r.Final = true
+	r.Sequence++
+	r = checkSanitizeReport(r)
 	board.draw(r, true)
 	stopRemote()
 	<-remoteDone
 	if ctx.Err() == nil {
-		if !checkNotifyRemote(ctx, p, r, false) {
+		if !checkNotifyRemote(ctx, p, r, false, readyRoutes...) {
 			text("  Foreign result delivery not acknowledged.", "gold")
 		}
-		if !checkNotifyRemote(ctx, p, r, true) {
+		if !checkNotifyRemote(ctx, p, r, true, readyRoutes...) {
 			text("  Stop foreign test with Ctrl+C.", "gold")
 		}
 	}
@@ -593,7 +753,21 @@ func runConnectionTestClient() (retErr error) {
 		r.Rows = append(r.Rows, connectionBoardRow{ID: id, Status: "starting"})
 	}
 	board.draw(r, true)
-	reports := make(chan connectionBoardReport, 16)
+	reports := make(chan connectionBoardReport, 1)
+	var reportMu sync.Mutex
+	var queuedSeq uint64
+	var queuedFinal bool
+	queueReport := func(incoming connectionBoardReport) {
+		reportMu.Lock()
+		defer reportMu.Unlock()
+		if queuedFinal || incoming.Sequence < queuedSeq {
+			return
+		}
+		queuedSeq = incoming.Sequence
+		queuedFinal = incoming.Final
+		checkOfferLatest(reports, incoming)
+	}
+	localFailures := map[string]string{}
 	finish := make(chan struct{}, 1)
 	for _, id := range p.Cases {
 		if ctx.Err() != nil {
@@ -616,10 +790,7 @@ func runConnectionTestClient() (retErr error) {
 				case "report":
 					var incoming connectionBoardReport
 					if json.Unmarshal(v.Report, &incoming) == nil && validCheckReport(p, incoming) {
-						select {
-						case reports <- incoming:
-						default:
-						}
+						queueReport(incoming)
 					}
 				case "finished":
 					select {
@@ -639,12 +810,14 @@ func runConnectionTestClient() (retErr error) {
 		case e := <-ready:
 			if e != nil {
 				bcancel()
-				checkState(r.Rows, id, connectionBoardRow{Status: "skipped", Detail: e.Error()})
+				localFailures[id] = checkBoundDetail(e.Error())
+				checkState(r.Rows, id, connectionBoardRow{Status: "skipped", Detail: localFailures[id]})
 				continue
 			}
 		case <-time.After(5 * time.Second):
 			bcancel()
-			checkState(r.Rows, id, connectionBoardRow{Status: "skipped", Detail: "Measurement backend timed out"})
+			localFailures[id] = "Measurement backend timed out"
+			checkState(r.Rows, id, connectionBoardRow{Status: "skipped", Detail: localFailures[id]})
 			continue
 		case <-ctx.Done():
 			bcancel()
@@ -653,7 +826,8 @@ func runConnectionTestClient() (retErr error) {
 		inst, e := startConnectionInstance(ctx, p, c, "client", "", "")
 		if e != nil {
 			bcancel()
-			checkState(r.Rows, id, connectionBoardRow{Status: "skipped", Detail: e.Error()})
+			localFailures[id] = checkBoundDetail(e.Error())
+			checkState(r.Rows, id, connectionBoardRow{Status: "skipped", Detail: localFailures[id]})
 			continue
 		}
 		started = append(started, inst)
@@ -670,16 +844,35 @@ func runConnectionTestClient() (retErr error) {
 	}
 	r.Stage = "Waiting for Iran results"
 	board.draw(r, true)
+	ticker := time.NewTicker(time.Second)
+	defer ticker.Stop()
+	accept := func(incoming connectionBoardReport) {
+		if r.Final || incoming.Sequence < r.Sequence {
+			return
+		}
+		for i := range incoming.Rows {
+			if why, ok := localFailures[incoming.Rows[i].ID]; ok && incoming.Rows[i].OK == 0 {
+				incoming.Rows[i].Detail = checkBoundDetail("Foreign startup: " + why + "; " + incoming.Rows[i].Detail)
+				incoming.Rows[i].Status = "skipped"
+				incoming.Rows[i].Phase = ""
+			}
+		}
+		r = incoming
+	}
 	for {
 		select {
 		case incoming := <-reports:
-			r = incoming
+			accept(incoming)
 			board.draw(r, r.Final)
+		case <-ticker.C:
+			if !r.Final {
+				board.draw(r, false)
+			}
 		case <-finish: // Preserve the last authenticated verdict before cleanup.
 			for {
 				select {
 				case incoming := <-reports:
-					r = incoming
+					accept(incoming)
 				default:
 					goto finished
 				}

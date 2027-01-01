@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -94,9 +95,6 @@ func TestHomeResponsiveMenu(t *testing.T) {
 						t.Errorf("width %d action %d rendered %d times", width, a.number, n)
 					}
 					content := width - 2
-					if width >= 60 {
-						content = (content - 3) / 2
-					}
 					var restored []string
 					for i, line := range homeActionLines(a, content) {
 						if line.width != runeLen(line.styled) || line.width > content {
@@ -126,11 +124,43 @@ func TestHomeResponsiveMenu(t *testing.T) {
 	}
 }
 
-func TestHomeWideGroupsUseFewerRows(t *testing.T) {
-	narrow := homeMenuLines(48)
-	wide := homeMenuLines(80)
-	if len(wide) >= len(narrow) || len(wide) > 15 {
-		t.Fatalf("wide home layout still too tall: narrow=%d wide=%d", len(narrow), len(wide))
+func TestHomeSingleColumnAtEveryWidth(t *testing.T) {
+	t.Setenv("NO_COLOR", "1")
+	// Use the rendered lines rather than only testing the underlying model.
+	// Every action starts at the same left margin and owns its own row.
+	actionPattern := regexp.MustCompile(`\d{2}  `)
+	for width := 24; width <= 80; width++ {
+		t.Run(fmt.Sprint(width), func(t *testing.T) {
+			lines := homeMenuLines(width)
+			var want []string
+			for _, group := range homeSections {
+				want = append(want, "  ▸ "+group.title)
+				for _, action := range group.rows {
+					want = append(want, fmt.Sprintf("  %02d  ", action.number))
+				}
+			}
+			want = append(want, "  00  ")
+
+			var got []string
+			for _, line := range lines {
+				if line.width > width || line.width != runeLen(line.styled) {
+					t.Fatalf("bad visible width %d: %+v", width, line)
+				}
+				if strings.HasPrefix(line.styled, "  ▸ ") {
+					got = append(got, line.styled)
+				}
+				matches := actionPattern.FindAllStringIndex(line.styled, -1)
+				if len(matches) > 0 {
+					if len(matches) != 1 || matches[0][0] != 2 {
+						t.Fatalf("menu action not on its own left-aligned row at width %d: %q", width, line.styled)
+					}
+					got = append(got, line.styled[:matches[0][1]])
+				}
+			}
+			if strings.Join(got, "\n") != strings.Join(want, "\n") {
+				t.Fatalf("unexpected menu order at width %d: got %q; want %q", width, got, want)
+			}
+		})
 	}
 	for _, group := range homeSections {
 		if group.title == "TEST & ICMP" {

@@ -15,7 +15,7 @@
 </div>
 
 ```bash
-curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https://github.com/Mahansimon/mekrov/releases/download/v0.2.21/Mekrov-0.2.21.sh -o mekrov.sh && echo 'f0ca9d8a80df1678ecba303d96777239ed1cbaf90673a3b6abbbd92967d1a27a  mekrov.sh' | sha256sum -c - && sudo bash mekrov.sh
+curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https://github.com/Mahansimon/mekrov/releases/download/v0.2.22/Mekrov-0.2.22.sh -o mekrov.sh && echo 'd15f41996d573dc76abc90ac2befc21c37eaf8c95712738ad1419530bce8c99c  mekrov.sh' | sha256sum -c - && sudo bash mekrov.sh
 ```
 
 <div dir="rtl">
@@ -25,7 +25,7 @@ curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https
 </div>
 
 ```bash
-curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https://github.com/Mahansimon/mekrov/releases/download/v0.2.21/Mekrov-0.2.21-arm64.sh -o mekrov.sh && echo '445d74f2165feca650f1cf25b935fb41d01aa1bee56dc9f719790730a17c2c9b  mekrov.sh' | sha256sum -c - && sudo bash mekrov.sh
+curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https://github.com/Mahansimon/mekrov/releases/download/v0.2.22/Mekrov-0.2.22-arm64.sh -o mekrov.sh && echo 'b240a15d00b0f0b6a5b78ce01ebd2ece7b563562bd2dfd3d60ec327d26ae68d4  mekrov.sh' | sha256sum -c - && sudo bash mekrov.sh
 ```
 
 <div dir="rtl">
@@ -38,8 +38,10 @@ curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https
 
 فقط فایل مناسب معماری سرور را دانلود و منتقل کنید؛ همه اجزا داخل آن هستند و نیازی به دانلود پکیج در زمان نصب نیست.
 
-- [x86_64](https://github.com/Mahansimon/mekrov/releases/download/v0.2.21/Mekrov-0.2.21.sh): `sudo bash Mekrov-0.2.21.sh`
-- [ARM64](https://github.com/Mahansimon/mekrov/releases/download/v0.2.21/Mekrov-0.2.21-arm64.sh): `sudo bash Mekrov-0.2.21-arm64.sh`
+- [x86_64](https://github.com/Mahansimon/mekrov/releases/download/v0.2.22/Mekrov-0.2.22.sh): `sudo bash Mekrov-0.2.22.sh`
+- [ARM64](https://github.com/Mahansimon/mekrov/releases/download/v0.2.22/Mekrov-0.2.22-arm64.sh): `sudo bash Mekrov-0.2.22-arm64.sh`
+
+**۰٫۲٫۲۲:** منوی تک‌ستونه، رفع تداخل شناسه آزمون xDiRvs، نمایش پیشرفت واقعی و سرعت مستقل دو جهت، نتایج گروه‌بندی‌شده. هسته و تنظیمات تونل‌های فعال بدون تغییر. [بررسی آزمون‌ها](docs/REVIEW-0222.md).
 
 **۰٫۲٫۲۱:** منوی مرتب و Connection Test با موتور سنجش اصلی BackPack v2.2.0؛ آزمایش پایداری ۶۰ پروب، سرعت چندجریانی، Gaming با ۳۰۰ پروب و جدول زنده دوطرفه. تنظیمات تانل اصلی Ethernet و ICMP و اصلاحات قبلی حفظ شده‌اند. [راهنمای آزمون](docs/CONNECTION-TEST-REVIEW.md).
 

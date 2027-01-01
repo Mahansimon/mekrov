@@ -57,7 +57,7 @@ jobs:
           CGO_ENABLED=0 go test -tags netgo,osusergo -run '^TestMekrovMeasure' -count=1 -timeout=3m ./internal/manage
           CGO_ENABLED=0 go build -buildvcs=false -trimpath -tags netgo,osusergo -ldflags '-s -w' -o "$RUNNER_TEMP/mekrov-xdirvs-test" .
           "$RUNNER_TEMP/mekrov-xdirvs-test" -v
-          printf '%s' '{"mode":"info"}' | "$RUNNER_TEMP/mekrov-xdirvs-test" mekrov-measure | grep -q '"type":"ready"'
+          printf '%s' '{"mode":"info"}' | "$RUNNER_TEMP/mekrov-xdirvs-test" mekrov-measure | grep -q 'BackPack v2.2.0 measurement adapter / 2'
           printf 'XDI_BACKPACK_TEST_BINARY=%s\n' "$RUNNER_TEMP/mekrov-xdirvs-test" >> "$GITHUB_ENV"
           printf 'MEKROV_MEASURE_TEST_BINARY=%s\n' "$RUNNER_TEMP/mekrov-xdirvs-test" >> "$GITHUB_ENV"
       - name: Verify the embedded public release key

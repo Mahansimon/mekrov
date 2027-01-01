@@ -1,5 +1,5 @@
 diff --git a/internal/manage/conntest.go b/internal/manage/conntest.go
-index 0439357..5a78057 100644
+index 0439357..92bad18 100644
 --- a/internal/manage/conntest.go
 +++ b/internal/manage/conntest.go
 @@ -1651,6 +1651,12 @@ func (c *connTestCase) soak() ctSoakPlan {
@@ -15,7 +15,7 @@ index 0439357..5a78057 100644
  	plan := c.soak()
  	r := ConnTestResult{Kind: c.kind, Transport: c.tr, Status: ctTesting, Total: plan.n, Gaming: c.gaming}
  	say := func(string) {
-@@ -1658,9 +1664,6 @@ func ctProbe(ctx context.Context, c *connTestCase, l3Echo int, report func(ConnT
+@@ -1658,21 +1664,25 @@ func ctProbe(ctx context.Context, c *connTestCase, l3Echo int, report func(ConnT
  			report(r)
  		}
  	}
@@ -25,12 +25,57 @@ index 0439357..5a78057 100644
  
  	// Up: the first echo that comes back.
  	start := time.Now()
+ 	var conn net.Conn
++	var lastConnectErr error
+ 	for conn == nil {
++		r.Phase = "connecting"
++		r.Connect = time.Since(start).Seconds()
++		say("")
+ 		if ctx.Err() != nil {
+-			r.Status, r.Detail = ctDown, "stopped"
++			r.Status, r.Detail, r.Phase = ctDown, "stopped", ""
+ 			say("")
+ 			return r
+ 		}
+ 		if time.Since(start) > connectWaitFor(c) {
+-			r.Status, r.Detail = ctDown, fmt.Sprintf("never carried traffic in %s", connectWaitFor(c))
++			r.Status, r.Detail, r.Phase = ctDown, fmt.Sprintf("never carried traffic in %s", connectWaitFor(c)), ""
++			if lastConnectErr != nil {
++				r.Detail += "; last observed: " + ctShortErr(lastConnectErr)
++			}
+ 			if c.tr == "spoof" {
+ 				r.Detail += " — the forged source was dropped: by the provider on the way out, " +
+ 					"or by a strict rp_filter on the kharej"
+@@ -1689,11 +1699,15 @@ func ctProbe(ctx context.Context, c *connTestCase, l3Echo int, report func(ConnT
+ 				conn = cn
+ 				break
+ 			}
++			lastConnectErr = echoErr
+ 			cn.Close()
++		} else {
++			lastConnectErr = err
+ 		}
+ 		ctSleep(ctx, time.Second)
+ 	}
+ 	r.Connect = time.Since(start).Seconds()
++	r.Phase = ""
+ 	say(fmt.Sprintf("up after %.0fs", r.Connect))
+ 
+ 	// Staying up: an echo a second over the same connection, and a new one
+@@ -1746,6 +1760,7 @@ func ctProbe(ctx context.Context, c *connTestCase, l3Echo int, report func(ConnT
+ 		r.OK++
+ 		took := time.Since(t0)
+ 		rtt += took
++		r.RTTms = int((rtt / time.Duration(r.OK)).Milliseconds())
+ 		c.rtts = append(c.rtts, took)
+ 		say("")
+ 	}
 diff --git a/internal/manage/mekrovmeasure.go b/internal/manage/mekrovmeasure.go
 new file mode 100644
-index 0000000..08de474
+index 0000000..b67ed2e
 --- /dev/null
 +++ b/internal/manage/mekrovmeasure.go
-@@ -0,0 +1,576 @@
+@@ -0,0 +1,610 @@
 +// Based on BackPack by Amin Mohammadi (AminMGMT), AGPL-3.0.
 +// This adapter is part of the corresponding, independent BackPack executable.
 +// It exposes the existing ctProbeDial, ctEcho and ctSpeed test routines to
@@ -88,6 +133,7 @@ index 0000000..08de474
 +	Total          int             `json:"total,omitempty"`
 +	OK             int             `json:"ok,omitempty"`
 +	RTTms          int             `json:"rtt_ms,omitempty"`
++	RTTKnown       bool            `json:"rtt_known,omitempty"`
 +	JitterMs       int             `json:"jitter_ms,omitempty"`
 +	WorstMs        int             `json:"worst_ms,omitempty"`
 +	LossPct        float64         `json:"loss_pct,omitempty"`
@@ -103,7 +149,7 @@ index 0000000..08de474
 +}
 +
 +func mkEvent(kind string, r ConnTestResult) mkMeasureEvent {
-+	return mkMeasureEvent{Type: kind, Status: r.Status, Phase: r.Phase, Tried: r.Tried, Total: r.Total, OK: r.OK, RTTms: r.RTTms, JitterMs: r.JitterMs, WorstMs: r.WorstMs, LossPct: r.LossPct, DownMbps: r.Mbps, UpMbps: r.UploadMbps, DownPeakMbps: r.PeakMbps, UpPeakMbps: r.UploadPeakMbps, SpeedStreams: r.SpeedStreams, SpeedStable: r.SpeedStable, ConnectSeconds: r.Connect, Detail: r.Detail}
++	return mkMeasureEvent{Type: kind, Status: r.Status, Phase: r.Phase, Tried: r.Tried, Total: r.Total, OK: r.OK, RTTms: r.RTTms, RTTKnown: r.OK > 0, JitterMs: r.JitterMs, WorstMs: r.WorstMs, LossPct: r.LossPct, DownMbps: r.Mbps, UpMbps: r.UploadMbps, DownPeakMbps: r.PeakMbps, UpPeakMbps: r.UploadPeakMbps, SpeedStreams: r.SpeedStreams, SpeedStable: r.SpeedStable, ConnectSeconds: r.Connect, Detail: r.Detail}
 +}
 +
 +type mkEmitter struct {
@@ -168,7 +214,7 @@ index 0000000..08de474
 +		return fail(errors.New("invalid measurement configuration"))
 +	}
 +	if cfg.Mode == "info" {
-+		return e.send(mkMeasureEvent{Type: "ready", Detail: "BackPack v2.2.0 measurement adapter / 1"})
++		return e.send(mkMeasureEvent{Type: "ready", Detail: "BackPack v2.2.0 measurement adapter / 2"})
 +	}
 +	key, err := mkValidate(cfg)
 +	if err != nil {
@@ -235,20 +281,53 @@ index 0000000..08de474
 +	emit := func(r ConnTestResult) { _ = e.send(mkEvent("progress", r)) }
 +	var r ConnTestResult
 +	if cfg.Stage != "speed" {
++		// Upstream's probe callback starts after the first connection is accepted.
++		// Expose the real connecting stage immediately; no echoes are invented.
++		emit(ConnTestResult{Kind: c.kind, Transport: c.tr, Status: ctTesting, Phase: "connecting", Total: c.soak().n, Gaming: c.gaming})
 +		r = ctProbeDial(ctx, c, dial, emit)
 +		if cfg.Stage == "stability" || r.Phase != "speed-queued" {
 +			return e.send(mkEvent("result", r))
 +		}
 +	}
-+	r.Status, r.Phase, r.Detail = ctTesting, "speed", "measuring download and upload"
-+	emit(r)
-+	speed, err := ctSpeed(ctx, dial)
-+	if err != nil {
-+		r.Status, r.Phase, r.Detail = ctUnstable, "", "carried every echo, but the speed test did not finish ("+ctShortErr(err)+")"
-+	} else {
-+		ctPutSpeed(&r, speed)
-+	}
++	r = mkSpeedPhased(ctx, r, dial, ctSpeedStaged, emit)
 +	return e.send(mkEvent("result", r))
++}
++
++// Use BackPack's own staged measurements and exact shared speed budget. The
++// wrapper exposes each verified direction when it completes. Unlike ctSpeed's
++// all-or-nothing return, one failed direction does not erase the other verified
++// direction; the overall verdict remains unstable. No sampling/math changes.
++func mkSpeedPhased(ctx context.Context, r ConnTestResult, dial func() (net.Conn, error), run func(context.Context, func() (net.Conn, error), byte) (ctSpeedRun, error), emit func(ConnTestResult)) ConnTestResult {
++	ctx, cancel := context.WithTimeout(ctx, ctSpeedBudget)
++	defer cancel()
++	r.Status, r.Phase, r.Detail = ctTesting, "speed-down", "measuring download"
++	emit(r)
++	down, downErr := run(ctx, dial, 'D')
++	if downErr == nil {
++		r.Mbps, r.PeakMbps, r.SpeedStreams = down.avg, down.peak, down.streams
++	}
++	r.Phase, r.Detail = "speed-up", "measuring upload"
++	emit(r)
++	var up ctSpeedRun
++	upErr := ctx.Err()
++	if upErr == nil {
++		up, upErr = run(ctx, dial, 'U')
++	}
++	if upErr == nil {
++		r.UploadMbps, r.UploadPeakMbps = up.avg, up.peak
++	}
++	if downErr != nil || upErr != nil {
++		r.Status, r.Phase, r.Detail = ctUnstable, "", "speed measurement incomplete"
++		if downErr != nil {
++			r.Detail += "; download: " + ctShortErr(downErr)
++		}
++		if upErr != nil {
++			r.Detail += "; upload: " + ctShortErr(upErr)
++		}
++		return r
++	}
++	ctPutSpeed(&r, ctSpeedResult{download: down.avg, downloadPeak: down.peak, streams: down.streams, upload: up.avg, uploadPeak: up.peak, uploadStreams: up.streams, stable: down.stable && up.stable})
++	return r
 +}
 +
 +func mkMAC(key []byte, label string, parts ...[]byte) []byte {
@@ -609,10 +688,10 @@ index 0000000..08de474
 +}
 diff --git a/internal/manage/mekrovmeasure_test.go b/internal/manage/mekrovmeasure_test.go
 new file mode 100644
-index 0000000..c02080b
+index 0000000..d56e77d
 --- /dev/null
 +++ b/internal/manage/mekrovmeasure_test.go
-@@ -0,0 +1,241 @@
+@@ -0,0 +1,257 @@
 +package manage
 +
 +import (
@@ -620,6 +699,7 @@ index 0000000..c02080b
 +	"bytes"
 +	"context"
 +	"encoding/json"
++	"errors"
 +	"fmt"
 +	"io"
 +	"net"
@@ -852,6 +932,21 @@ index 0000000..c02080b
 +	packet[len(packet)-1] ^= 1
 +	if _, _, _, ok := mkUDPParse(key, "udp-request", packet); ok {
 +		t.Fatal("corrupted datagram accepted")
++	}
++}
++
++func TestMekrovMeasurePhasedPartialResults(t *testing.T) {
++	// Inject a failed upload after a real completed-direction value. This tests
++	// the adapter's retention and event semantics, not an invented network rate.
++	var events []ConnTestResult
++	v := mkSpeedPhased(context.Background(), ConnTestResult{OK: 60, Total: 60}, nil, func(_ context.Context, _ func() (net.Conn, error), d byte) (ctSpeedRun, error) {
++		if d == 'D' {
++			return ctSpeedRun{avg: 12, peak: 15, streams: 4, stable: true}, nil
++		}
++		return ctSpeedRun{}, errors.New("upload failed")
++	}, func(r ConnTestResult) { events = append(events, r) })
++	if len(events) != 2 || events[0].Phase != "speed-down" || events[1].Phase != "speed-up" || events[1].Mbps != 12 || events[1].PeakMbps != 15 || v.Status != ctUnstable || v.Mbps != 12 || v.UploadMbps != 0 || v.OK != 60 {
++		t.Fatalf("events=%+v verdict=%+v", events, v)
 +	}
 +}
 diff --git a/main.go b/main.go
