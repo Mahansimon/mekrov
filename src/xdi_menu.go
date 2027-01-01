@@ -17,7 +17,11 @@ func xdiShow(c XDIConfig) {
 	}
 	fmt.Printf("  Preset: %s · ICMP / KCP + FEC · %d:%d\n", c.preset(), 10, c.tuning().parity)
 	text("  ICMP must already be permitted. Experimental, typically slower; use as a last resort.", "gold")
-	text("  No host firewall/sysctl changes; optional kernel echo guard is disabled.", "dim")
+	if c.ICMPGuard {
+		text("  ICMP echo guard enabled locally · scoped firewall rules only; no sysctl changes.", "gold")
+	} else {
+		text("  ICMP guard disabled · no host firewall/sysctl changes.", "dim")
+	}
 }
 func xdiShowPair(c XDIConfig) error {
 	p, e := xdiPair(c)
@@ -89,6 +93,10 @@ func xdiCreateServer() error {
 		return e
 	}
 	c := XDIConfig{Name: n, Role: "server", Host: h, Control: id, Published: pub, Target: target, Protocol: proto, Token: token, Preset: preset}
+	c.ICMPGuard, e = promptBool("Use original ICMP echo guard (scoped firewall rules only)", true)
+	if e != nil {
+		return e
+	}
 	advanced, e := promptBool("Customize published and backend bind address?", false)
 	if e != nil {
 		return e
@@ -157,6 +165,10 @@ func xdiCreateClient() error {
 		}
 		c.AllowRemoteBackend = true
 	}
+	c.ICMPGuard, e = promptBool("Use original ICMP echo guard on THIS host (scoped firewall rules only)", true)
+	if e != nil {
+		return e
+	}
 	xdiShow(c)
 	if !confirm("Install this xDiRvs client after verifying the pairing fingerprint independently") {
 		return nil
@@ -207,8 +219,9 @@ func xdiManage() error {
 		opt(6, "×", "Delete Selected", "")
 		opt(7, "↗", "Enable at Boot", "")
 		opt(8, "↘", "Disable at Boot", "")
+		opt(9, "◇", "ICMP echo guard", "Enable or disable for this tunnel only")
 		opt(0, "×", "Back", "")
-		a, e := choose("Select", "0", "0", "1", "2", "3", "4", "5", "6", "7", "8")
+		a, e := choose("Select", "0", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9")
 		if e != nil {
 			return e
 		}
@@ -245,6 +258,14 @@ func xdiManage() error {
 			e = sys("enable", xdiUnit(n))
 		case "8":
 			e = sys("disable", xdiUnit(n))
+		case "9":
+			action := "Enable"
+			if c.ICMPGuard {
+				action = "Disable"
+			}
+			if confirm(action + " original ICMP guard for this tunnel only? Scoped firewall rules, briefly restarts a running tunnel") {
+				e = xdiSetGuard(n, !c.ICMPGuard)
+			}
 		}
 		if e != nil {
 			return e

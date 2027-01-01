@@ -43,7 +43,10 @@ type XDIConfig struct {
 	TargetHost         string `json:"targetHost,omitempty"`
 	Preset             string `json:"preset,omitempty"`
 	AllowRemoteBackend bool   `json:"allowRemoteBackend,omitempty"`
+	ICMPGuard          bool   `json:"icmpGuard,omitempty"`
 }
+
+func xdiValidPreset(s string) bool { return s == "balance" || s == "turbo" || s == "aggressive" }
 
 func (c XDIConfig) preset() string {
 	if c.Preset == "" {
@@ -96,7 +99,7 @@ func (c XDIConfig) validate() error {
 	if c.Protocol != "tcp" && c.Protocol != "udp" && c.Protocol != "both" {
 		return errors.New("invalid xDiRvs forward protocol")
 	}
-	if c.preset() != "balance" && c.preset() != "turbo" && c.preset() != "aggressive" {
+	if !xdiValidPreset(c.preset()) {
 		return errors.New("invalid xDiRvs preset")
 	}
 	if _, e := pairingSecret(c.Token); e != nil {
@@ -114,6 +117,7 @@ func xdiPair(c XDIConfig) (string, error) {
 	c.Role = "client"
 	c.PublishHost = ""
 	c.AllowRemoteBackend = false
+	c.ICMPGuard = false // local firewall permission must never be conveyed by a pairing link
 	b, e := json.Marshal(c)
 	if e != nil {
 		return "", e
@@ -147,7 +151,7 @@ func parseXDIPair(link string) (XDIConfig, error) {
 	if e = d.Decode(new(any)); e != io.EOF {
 		return XDIConfig{}, errors.New("trailing xDiRvs pair data")
 	}
-	if c.Role != "client" || c.AllowRemoteBackend {
+	if c.Role != "client" || c.AllowRemoteBackend || c.ICMPGuard {
 		return XDIConfig{}, errors.New("client pairing required; local consent cannot be imported")
 	}
 	// Validate the received address structurally without granting local consent.
@@ -244,7 +248,7 @@ func xdiUnitText(c XDIConfig) (string, error) {
 	}
 	rt := xdiRuntime(c.Name)
 	src := filepath.Join(xdiDir(c.Name), "engine.toml")
-	return xdiUnitMarker + fmt.Sprintf(`[Unit]
+	body := xdiUnitMarker + fmt.Sprintf(`[Unit]
 Description=Mekrov xDiRvs %s
 After=network-online.target
 Wants=network-online.target
@@ -289,7 +293,15 @@ BindPaths=%s:/run/backpack
 ReadWritePaths=%s /run/backpack
 [Install]
 WantedBy=multi-user.target
-`, c.Name, c.Name, src, rt, xdiBinary, rt, xdiBinary, rt, rt, src, rt, rt), nil
+`, c.Name, c.Name, src, rt, xdiBinary, rt, xdiBinary, rt, rt, src, rt, rt)
+	if c.ICMPGuard {
+		// The engine retains the existing restricted capabilities. Only the
+		// fixed, local pre/post commands may maintain the pinned upstream guard.
+		// '+' applies to these commands, never the main engine process.
+		body = strings.Replace(body, "ExecStart="+xdiBinary, fmt.Sprintf("ExecStartPre=+%s mekrov-xdi-guard install %s\nExecStart=", xdiBinary, src)+xdiBinary, 1)
+		body = strings.Replace(body, "Restart=on-failure\n", fmt.Sprintf("ExecStopPost=+%s mekrov-xdi-guard cleanup %s\nRestart=on-failure\n", xdiBinary, src), 1)
+	}
+	return body, nil
 }
 
 // A test must not leave a permanently running service if its parent is
@@ -700,6 +712,11 @@ func installXDI(c XDIConfig, ephemeral bool) error {
 					return fmt.Errorf("%w; cleanup stop failed: %v (instance retained)", reason, er)
 				}
 			}
+			if startAttempted && c.ICMPGuard {
+				if er := xdiGuardLocalCleanup(c); er != nil {
+					return fmt.Errorf("%w; guard cleanup failed: %v (instance retained)", reason, er)
+				}
+			}
 			if enableAttempted {
 				if er := sys("disable", xdiUnit(c.Name)); er != nil {
 					return fmt.Errorf("%w; cleanup disable failed: %v (instance retained)", reason, er)
@@ -801,7 +818,8 @@ func removeXDI(n string) error {
 		return e
 	}
 	defer lock.Close()
-	if _, e = loadXDI(n); e != nil {
+	c, e := loadXDI(n)
+	if e != nil {
 		return e
 	}
 	if e = xdiOwnedUnit(n); e != nil {
@@ -809,6 +827,11 @@ func removeXDI(n string) error {
 	}
 	if e = sys("stop", xdiUnit(n)); e != nil {
 		return e
+	}
+	if c.ICMPGuard {
+		if e = xdiGuardLocalCleanup(c); e != nil {
+			return fmt.Errorf("guard cleanup failed; stopped instance retained: %w", e)
+		}
 	}
 	if e = sys("disable", xdiUnit(n)); e != nil {
 		return e

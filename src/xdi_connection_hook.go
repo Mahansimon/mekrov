@@ -71,7 +71,7 @@ func startXDIConnectionCase(ctx context.Context, p connectionPlan, c connectionC
 	if !xdiIP(host, false) {
 		return nil, nil, errors.New("xDiRvs Connection Test requires the literal Iran server IP (not a DNS name)")
 	}
-	conf := XDIConfig{Name: name, Role: role, Host: host, Control: ctrl, Published: pub, Target: target, Protocol: c.Protocol, Token: base64.RawURLEncoding.EncodeToString(connectionKey(p, c, "carrier")), TargetHost: "127.0.0.1", Preset: "turbo"}
+	conf := XDIConfig{Name: name, Role: role, Host: host, Control: ctrl, Published: pub, Target: target, Protocol: c.Protocol, Token: base64.RawURLEncoding.EncodeToString(connectionKey(p, c, "carrier")), TargetHost: "127.0.0.1", Preset: p.XDIPreset, ICMPGuard: p.XDIGuard}
 	if role == "server" {
 		conf.PublishHost = "127.0.0.1"
 	} // isolated echo probe, never public

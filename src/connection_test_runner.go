@@ -100,7 +100,7 @@ func checkAvailable() error {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	ready := false
-	err := checkHelper(ctx, checkHelperConfig{Mode: "info"}, func(e checkEvent) { ready = e.Type == "ready" && e.Detail == "BackPack v2.2.0 measurement adapter / 2" })
+	err := checkHelper(ctx, checkHelperConfig{Mode: "info"}, func(e checkEvent) { ready = e.Type == "ready" && e.Detail == "BackPack v2.2.0 measurement adapter / 3" })
 	if err != nil || !ready {
 		return errors.New("Connection Test engine missing or incompatible; install the complete matching Mekrov bundle")
 	}
@@ -154,7 +154,7 @@ func checkWaitPeerRoutes(ctx context.Context, p connectionPlan, progress ...func
 func checkWaitPeer(ctx context.Context, p connectionPlan) bool {
 	return len(checkWaitPeerRoutes(ctx, p)) > 0
 }
-func checkNotifyRemote(ctx context.Context, p connectionPlan, r connectionBoardReport, finish bool, preferred ...string) bool {
+func checkReportRoutes(p connectionPlan, r connectionBoardReport, finish bool, preferred ...string) []string {
 	// Use a verified route immediately, before the first timed stability echo.
 	// Prefer TCP report delivery, then a confirmed UDP route. No new public
 	// control listener. Each attempt is bounded and authoritative.
@@ -167,31 +167,61 @@ func checkNotifyRemote(ctx context.Context, p connectionPlan, r connectionBoardR
 			good[row.ID] = true
 		}
 	}
+	// Use xDiRvs only as a last resort for non-measurement reports. During
+	// its bandwidth sample, don't inject the board's own traffic on xDiRvs.
+	busy := false
+	for _, row := range r.Rows {
+		if row.ID == "xdi-rvs" && row.Status == "testing" && (row.Phase == "speed-down" || row.Phase == "speed-up" || row.Phase == "speed") {
+			busy = true
+		}
+	}
+	var routes []string
 	for _, proto := range []string{"tcp", "udp"} {
 		for _, id := range p.Cases {
 			c, _, ok := connectionCaseByID(id)
-			if !ok || c.Protocol != proto || !good[id] {
-				continue
+			if ok && !c.XDI && c.Protocol == proto && good[id] {
+				routes = append(routes, id)
 			}
-			_, pub, _ := connectionPorts(p, c)
-			mode := "report"
-			if finish {
-				mode = "finish"
+		}
+	}
+	if good["xdi-rvs"] && (!busy || r.Final || finish) {
+		for _, id := range p.Cases {
+			if id == "xdi-rvs" {
+				routes = append(routes, id)
+				break
 			}
-			cfg := checkHelperConfigFor(p, c, pub, mode)
-			if !finish {
-				cfg.Report = checkRowsJSON(r)
-			}
-			nctx, cancel := context.WithTimeout(ctx, 3*time.Second)
-			sent := false
-			err := checkHelper(nctx, cfg, func(e checkEvent) { sent = e.Type == "result" && e.Status == "ok" || e.Type == "ready" })
-			cancel()
-			if err == nil && sent {
-				return true
-			}
-			if ctx.Err() != nil {
-				return false
-			}
+		}
+	}
+	return routes
+}
+
+func checkNotifyRemote(ctx context.Context, p connectionPlan, r connectionBoardReport, finish bool, preferred ...string) bool {
+	return checkNotifyRemoteRoutes(ctx, p, r, finish, false, preferred...)
+}
+func checkNotifyRemoteRoutes(ctx context.Context, p connectionPlan, r connectionBoardReport, finish, excludeXDI bool, preferred ...string) bool {
+	for _, id := range checkReportRoutes(p, r, finish, preferred...) {
+		if excludeXDI && id == "xdi-rvs" {
+			continue
+		}
+		c, _, _ := connectionCaseByID(id)
+		_, pub, _ := connectionPorts(p, c)
+		mode := "report"
+		if finish {
+			mode = "finish"
+		}
+		cfg := checkHelperConfigFor(p, c, pub, mode)
+		if !finish {
+			cfg.Report = checkRowsJSON(r)
+		}
+		nctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+		sent := false
+		err := checkHelper(nctx, cfg, func(e checkEvent) { sent = e.Type == "result" && e.Status == "ok" || e.Type == "ready" })
+		cancel()
+		if err == nil && sent {
+			return true
+		}
+		if ctx.Err() != nil {
+			return false
 		}
 	}
 	return false
@@ -260,7 +290,7 @@ func checkResultReason(p connectionPlan, r connectionBoardRow, c connectionCase,
 			ctrl, _, _ := connectionPorts(p, c)
 			r.Detail += fmt.Sprintf("; control %d", ctrl)
 		}
-		if !gaming && c.Protocol == "tcp" && r.Down <= 0 && r.Up <= 0 {
+		if !gaming && c.Protocol == "tcp" && r.Down <= 0 && r.Up <= 0 && (r.Total == 0 || r.OK < r.Total) {
 			r.Detail += "; speed not run: stability did not pass"
 		}
 	}
@@ -281,6 +311,9 @@ func checkMergeSpeed(base, newer connectionBoardRow) connectionBoardRow {
 	base.Status, base.Phase, base.Detail = newer.Status, newer.Phase, newer.Detail
 	if base.OK > 0 && base.Status == "down" {
 		base.Status = "unstable"
+	}
+	if base.Status == "unstable" && base.Total > 0 && base.OK == base.Total {
+		base.Detail = "stability passed; speed test incomplete: " + base.Detail
 	}
 	if newer.Down > 0 {
 		base.Down = newer.Down
@@ -431,6 +464,8 @@ func runConnectionTestServer() (retErr error) {
 	peer := ""
 	xdiPeer := ""
 	xdiLogicalID := 0
+	xdiPreset := ""
+	xdiGuard := false
 	for _, id := range ids {
 		if id == "mekrov-ethernet" {
 			peer, err = promptHost("Foreign server IPv4", peer)
@@ -451,6 +486,14 @@ func runConnectionTestServer() (retErr error) {
 			}
 		}
 		if id == "xdi-rvs" {
+			xdiPreset, err = choose("xDiRvs test preset", "turbo", "balance", "turbo", "aggressive")
+			if err != nil {
+				return err
+			}
+			xdiGuard, err = promptBool("Use per-tunnel ICMP echo guard (temporary firewall rules only)", true)
+			if err != nil {
+				return err
+			}
 			xdiLogicalID, err = pickXDITestLogicalID()
 			if err != nil {
 				return fmt.Errorf("xDiRvs test ID: %w", err)
@@ -466,7 +509,7 @@ func runConnectionTestServer() (retErr error) {
 	if err != nil {
 		return err
 	}
-	p := connectionPlan{Version: connectionPlanVersion, Build: version, ID: id, Host: host, Base: base, Token: master.Token, Cert: master.CertPEM, Noise: master.NoisePublic, Cases: ids, EthernetPeer: peer, XDIPeerIP: xdiPeer, XDILogicalID: xdiLogicalID, Gaming: mode == "2"}
+	p := connectionPlan{Version: connectionPlanVersion, Build: version, ID: id, Host: host, Base: base, Token: master.Token, Cert: master.CertPEM, Noise: master.NoisePublic, Cases: ids, EthernetPeer: peer, XDIPeerIP: xdiPeer, XDILogicalID: xdiLogicalID, XDIPreset: xdiPreset, XDIGuard: xdiGuard, Gaming: mode == "2"}
 	if err = p.validate(); err != nil {
 		return err
 	}
@@ -477,7 +520,7 @@ func runConnectionTestServer() (retErr error) {
 		c, _, _ := connectionCaseByID(id)
 		port, _, _ := connectionPorts(p, c)
 		if c.XDI {
-			text(fmt.Sprintf("  xDiRvs: ICMP Echo (test ID %d)", p.XDILogicalID), "dim")
+			text(fmt.Sprintf("  xDiRvs: ICMP Echo · %s · guard %t (test ID %d)", p.XDIPreset, p.XDIGuard, p.XDILogicalID), "dim")
 			continue
 		}
 		if c.Ethernet {
@@ -503,6 +546,9 @@ func runConnectionTestServer() (retErr error) {
 		text("  Full Test measures sustained maximum rates and can use substantial traffic.", "gold")
 	}
 	text("  Existing services and settings are unchanged.", "dim")
+	if p.XDIGuard {
+		text("  xDiRvs only: per-test ICMP firewall rules will be removed on stop.", "gold")
+	}
 	if !confirm("Start temporary test") {
 		return nil
 	}
@@ -612,6 +658,8 @@ func runConnectionTestServer() (retErr error) {
 	remoteQueue := make(chan connectionBoardReport, 1)
 	remoteDone := make(chan struct{})
 	remoteCtx, stopRemote := context.WithCancel(ctx)
+	var remoteDelivery sync.Mutex
+	xdiSpeedActive := false
 	go func() {
 		defer close(remoteDone)
 		for {
@@ -619,7 +667,9 @@ func runConnectionTestServer() (retErr error) {
 			case <-remoteCtx.Done():
 				return
 			case report := <-remoteQueue:
-				checkNotifyRemote(remoteCtx, p, report, false, readyRoutes...)
+				remoteDelivery.Lock()
+				checkNotifyRemoteRoutes(remoteCtx, p, report, false, xdiSpeedActive, readyRoutes...)
+				remoteDelivery.Unlock()
 			}
 		}
 	}()
@@ -628,7 +678,11 @@ func runConnectionTestServer() (retErr error) {
 	lastNotify := time.Time{}
 	refresh := func() {
 		board.draw(r, false)
-		if time.Since(lastNotify) >= time.Second {
+		reportEvery := time.Second
+		if routes := checkReportRoutes(p, r, false, readyRoutes...); len(routes) == 1 && routes[0] == "xdi-rvs" {
+			reportEvery = 5 * time.Second
+		}
+		if time.Since(lastNotify) >= reportEvery {
 			relay()
 			lastNotify = time.Now()
 		}
@@ -660,6 +714,12 @@ func runConnectionTestServer() (retErr error) {
 			}
 			id := r.Rows[i].ID
 			c, _, _ := connectionCaseByID(id)
+			if c.XDI {
+				// Drain any earlier report before starting this carrier’s sample.
+				remoteDelivery.Lock()
+				xdiSpeedActive = true
+				remoteDelivery.Unlock()
+			}
 			r.Stage = "Speed test · " + checkRowName(id)
 			r.Rows[i].Phase = "speed-down"
 			board.draw(r, true)
@@ -673,6 +733,9 @@ func runConnectionTestServer() (retErr error) {
 				select {
 				case u := <-speedevents:
 					r.Rows[i] = checkMergeSpeed(r.Rows[i], u.row)
+					if u.done {
+						r.Rows[i] = checkResultReason(p, r.Rows[i], c, started[id], p.Gaming)
+					}
 					refresh()
 					if u.done {
 						running = false
@@ -680,6 +743,12 @@ func runConnectionTestServer() (retErr error) {
 				case <-ticker.C:
 					refresh()
 				}
+			}
+			if c.XDI {
+				remoteDelivery.Lock()
+				xdiSpeedActive = false
+				remoteDelivery.Unlock()
+				relay()
 			}
 		}
 	}
@@ -724,6 +793,9 @@ func runConnectionTestClient() (retErr error) {
 		return err
 	}
 	text(fmt.Sprintf("  %s · %d transports", p.Host, len(p.Cases)), "dim")
+	if p.XDIGuard {
+		text("  xDiRvs only: this test requests temporary ICMP firewall rules on THIS host.", "gold")
+	}
 	if !confirm("Start temporary test") {
 		return nil
 	}

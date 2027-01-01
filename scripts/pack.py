@@ -3,7 +3,7 @@ import argparse,base64,hashlib,tarfile,io,lzma,struct
 parser=argparse.ArgumentParser(description="Build an offline native Mekrov installer")
 parser.add_argument("--arch",choices=("amd64","arm64"),default="amd64")
 args=parser.parse_args()
-version="0.2.22"
+version="0.2.23"
 uname_arch,elf_machine,suffix={"amd64":("x86_64",62,""),"arm64":("aarch64",183,"-arm64")}[args.arch]
 filename=f"Mekrov-{version}{suffix}.sh"
 p=Path("payload")
@@ -45,7 +45,7 @@ mkdir "$work/files"; tar -xJf "$work/payload.tar.xz" -C "$work/files" --no-same-
  printf '%s  %s\n' 'MEKROV_HASH' mekrov 'FRPC_HASH' frpc 'FRPS_HASH' frps 'XDI_HASH' mekrov-xdirvs | sha256sum -c --status
 ) || die "Binary checksum mismatch"
 chmod 755 "$work/files/mekrov" "$work/files/frpc" "$work/files/frps" "$work/files/mekrov-xdirvs"
-printf '%s' '{"mode":"info"}' | "$work/files/mekrov-xdirvs" mekrov-measure | grep -q 'BackPack v2.2.0 measurement adapter / 2' || die "Missing compatible Connection Test component"
+printf '%s' '{"mode":"info"}' | "$work/files/mekrov-xdirvs" mekrov-measure | grep -q 'BackPack v2.2.0 measurement adapter / 3' || die "Missing compatible Connection Test component"
 if [[ "${1:-}" == "--verify-bundle" ]]; then
  "$work/files/mekrov" --version
  "$work/files/frps" --version

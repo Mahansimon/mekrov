@@ -1,4 +1,4 @@
-# Connection Test (0.2.22)
+# Connection Test (0.2.23 candidate)
 
 Menu 13 starts temporary tests on the Iran/listening host. Select Full Test
 or Gaming and all or selected carriers, then paste one private link on the
@@ -32,10 +32,10 @@ can take many minutes and is bounded to 25 minutes on Iran, 28 on Kharej.
 Supported cases: Mekrov TCP, TCP/TLS, WSS, HTTP/2, HTTP/3, QUIC Streams, QUIC
 Datagrams, KCP+FEC, KCP-lite, DTLS; the installed FRP TCP, QUIC and KCP adapters;
 optional Ethernet and xDiRvs. Existing extended TUN tests are separate.
-No production tunnel configuration, host firewall rule, or network tuning is
-changed. The test-specific xDiRvs unit has a 30-minute hard bound and no restart. Its logical ID is picked from unused configured identifiers on Iran, independent of the test port range; the same ID is conveyed to the foreign peer. If the other host has a concurrent ID collision, the test reports that conflict and never removes or replaces the existing tunnel. Temporary DNS setup requires a literal xDiRvs IP. Actual peer echo, not a local service diagnostic socket, determines reachability.
+No production tunnel configuration or general network tuning is changed.
+Only an explicitly approved xDiRvs guard can create temporary scoped host firewall rules. The test-specific xDiRvs unit has a 30-minute hard bound and no restart. Its logical ID is picked from unused configured identifiers on Iran, independent of the test port range; the same ID is conveyed to the foreign peer. If the other host has a concurrent ID collision, the test reports that conflict and never removes or replaces the existing tunnel. Temporary DNS setup requires a literal xDiRvs IP. Actual peer echo, not a local service diagnostic socket, determines reachability.
 Each native test still uses the selected actual carrier, never a fallback to
-another transport. Raw modes must work on the hosts to pass. DOWN means no verified echo arrived during the bounded attempt, not proof of a particular route or firewall cause. The detail screen includes the control port and available sanitized local evidence. No firewall is opened automatically.
+another transport. Raw modes must work on the hosts to pass. DOWN means no verified echo arrived during the bounded attempt, not proof of a particular route or firewall cause. The detail screen includes the control port and available sanitized local evidence. No unrelated firewall is opened automatically; the per-tunnel guard only runs after the operator chooses it.
 
 ## Build and custody
 
@@ -45,3 +45,5 @@ with the patched source and provide the complete corresponding source. Run
 `MEKROV_MEASURE_TEST_BINARY=/path/to/patched/binary go test -race ./...` in
 `src/` to verify the actual external measurement component on local carriers.
 The local regression results are not a WAN certification. Both sides need the matching complete bundle and a fresh Connection Test pairing link; production configurations are unchanged.
+
+In the 0.2.23 candidate, xDiRvs test profile and optional local per-token ICMP guard are explicit and shown on both peers. Guarded tests temporarily install only the original scoped rules after local confirmation. Report delivery avoids xDiRvs during its own speed measurement; the final result is still delivered through a verified route. See [xDiRvs review](REVIEW-0223-XDIRVS.md).

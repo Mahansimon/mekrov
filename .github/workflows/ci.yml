@@ -57,9 +57,21 @@ jobs:
           CGO_ENABLED=0 go test -tags netgo,osusergo -run '^TestMekrovMeasure' -count=1 -timeout=3m ./internal/manage
           CGO_ENABLED=0 go build -buildvcs=false -trimpath -tags netgo,osusergo -ldflags '-s -w' -o "$RUNNER_TEMP/mekrov-xdirvs-test" .
           "$RUNNER_TEMP/mekrov-xdirvs-test" -v
-          printf '%s' '{"mode":"info"}' | "$RUNNER_TEMP/mekrov-xdirvs-test" mekrov-measure | grep -q 'BackPack v2.2.0 measurement adapter / 2'
+          printf '%s' '{"mode":"info"}' | "$RUNNER_TEMP/mekrov-xdirvs-test" mekrov-measure | grep -q 'BackPack v2.2.0 measurement adapter / 3'
           printf 'XDI_BACKPACK_TEST_BINARY=%s\n' "$RUNNER_TEMP/mekrov-xdirvs-test" >> "$GITHUB_ENV"
           printf 'MEKROV_MEASURE_TEST_BINARY=%s\n' "$RUNNER_TEMP/mekrov-xdirvs-test" >> "$GITHUB_ENV"
+      - name: Test scoped xDiRvs guard in an isolated network namespace
+        run: |
+          set -euo pipefail
+          host_net="$(readlink /proc/self/ns/net)"
+          sudo timeout 60s unshare --net --mount --fork --kill-child -- "$GITHUB_WORKSPACE/scripts/test_xdi_guard_isolated.sh" "$XDI_BACKPACK_TEST_BINARY" "$host_net"
+      - name: Verify original reverse xDiRvs over an isolated path
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/xdirvs-source"
+          command -v bc >/dev/null
+          sudo timeout 240s unshare --net --mount --fork --kill-child -- env BIN="$XDI_BACKPACK_TEST_BINARY" W="$RUNNER_TEMP/xdi-live" TRANSPORT=xdi bash "$dir/internal/e2e/testdata/revpcklive.sh" | tee "$RUNNER_TEMP/xdi-live.log"
+          grep -q '^RESULT OK' "$RUNNER_TEMP/xdi-live.log"
       - name: Verify the embedded public release key
         run: |
           python3 - <<'PYKEY'

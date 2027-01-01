@@ -53,7 +53,7 @@ var connectionCases = []connectionCase{
 	{ID: "xdi-rvs", Protocol: "tcp", XDI: true},
 }
 
-const connectionPlanVersion = 3
+const connectionPlanVersion = 4
 
 type connectionPlan struct {
 	Version      int      `json:"v"`
@@ -68,6 +68,8 @@ type connectionPlan struct {
 	EthernetPeer string   `json:"ethernetPeer,omitempty"`
 	XDIPeerIP    string   `json:"xdiPeerIP,omitempty"`
 	XDILogicalID int      `json:"xdiLogicalID,omitempty"`
+	XDIPreset    string   `json:"xdiPreset,omitempty"`
+	XDIGuard     bool     `json:"xdiGuard,omitempty"`
 	Gaming       bool     `json:"gaming,omitempty"`
 }
 
@@ -115,6 +117,9 @@ func (p connectionPlan) validate() error {
 			if !xdiIP(host, false) {
 				return errors.New("xDiRvs Connection Test requires a unicast literal Iran IP")
 			}
+			if p.XDIPreset != "" && !xdiValidPreset(p.XDIPreset) {
+				return errors.New("invalid xDiRvs Connection Test preset")
+			}
 			if p.XDILogicalID < 1024 || p.XDILogicalID > 65535 {
 				return errors.New("xDiRvs Connection Test requires an independent logical ID")
 			}
@@ -125,6 +130,9 @@ func (p connectionPlan) validate() error {
 				return errors.New("Ethernet test requires the two distinct unicast IPv4 host addresses")
 			}
 		}
+	}
+	if !seen["xdi-rvs"] && (p.XDIGuard || p.XDIPreset != "") {
+		return errors.New("xDiRvs settings without an xDiRvs test case")
 	}
 	return nil
 }

@@ -14,22 +14,24 @@ Linux x86_64 (amd64) or aarch64 (ARM64) · systemd. Check your server with `unam
 
 **Online · x86_64**
 ```bash
-curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https://github.com/Mahansimon/mekrov/releases/download/v0.2.22/Mekrov-0.2.22.sh -o mekrov.sh && echo 'd15f41996d573dc76abc90ac2befc21c37eaf8c95712738ad1419530bce8c99c  mekrov.sh' | sha256sum -c - && sudo bash mekrov.sh
+curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https://github.com/Mahansimon/mekrov/releases/download/v0.2.23/Mekrov-0.2.23.sh -o mekrov.sh && echo '8318a1224ffd6bc347ed25b073c0a3ed7f0e6c409b2cdc2fc9848adc0332976d  mekrov.sh' | sha256sum -c - && sudo bash mekrov.sh
 ```
 
 **Online · ARM64**
 ```bash
-curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https://github.com/Mahansimon/mekrov/releases/download/v0.2.22/Mekrov-0.2.22-arm64.sh -o mekrov.sh && echo 'b240a15d00b0f0b6a5b78ce01ebd2ece7b563562bd2dfd3d60ec327d26ae68d4  mekrov.sh' | sha256sum -c - && sudo bash mekrov.sh
+curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https://github.com/Mahansimon/mekrov/releases/download/v0.2.23/Mekrov-0.2.23-arm64.sh -o mekrov.sh && echo '6207ce6ce65c4253caaf37a76a1b2320074e5f5a9561294517db8c3cd9dcbc3c  mekrov.sh' | sha256sum -c - && sudo bash mekrov.sh
 ```
 
 **Offline:** download one matching file, transfer it to the server and run:
 
-- x86_64: [Mekrov-0.2.22.sh](https://github.com/Mahansimon/mekrov/releases/download/v0.2.22/Mekrov-0.2.22.sh) — `sudo bash Mekrov-0.2.22.sh`
-- ARM64: [Mekrov-0.2.22-arm64.sh](https://github.com/Mahansimon/mekrov/releases/download/v0.2.22/Mekrov-0.2.22-arm64.sh) — `sudo bash Mekrov-0.2.22-arm64.sh`
+- x86_64: [Mekrov-0.2.23.sh](https://github.com/Mahansimon/mekrov/releases/download/v0.2.23/Mekrov-0.2.23.sh) — `sudo bash Mekrov-0.2.23.sh`
+- ARM64: [Mekrov-0.2.23-arm64.sh](https://github.com/Mahansimon/mekrov/releases/download/v0.2.23/Mekrov-0.2.23-arm64.sh) — `sudo bash Mekrov-0.2.23-arm64.sh`
 
 All components are bundled; installation requires no network download on a Linux host with the standard system utilities and systemd. 32-bit ARM is not supported.
 
 To open Mekrov again: `sudo mekrov`.
+
+**0.2.23:** Optional original xDiRvs per-tunnel ICMP echo guard, explicit local consent, selectable test preset, progress isolated from xDiRvs speed sampling, truthful stability/speed verdicts. For an existing xDiRvs use Manage → item 9 on both hosts; disable guard before downgrade. Ethernet and native TCP unchanged. [Review](docs/REVIEW-0223-XDIRVS.md).
 
 **0.2.22:** Single-column menu, independent temporary xDiRvs test identifier, truthful progress and independent directional speed reports, grouped final results. Production tunnel settings and carrier implementations unchanged. [Review](docs/REVIEW-0222.md).
 

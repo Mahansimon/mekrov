@@ -72,7 +72,7 @@ index 0439357..92bad18 100644
  	}
 diff --git a/internal/manage/mekrovmeasure.go b/internal/manage/mekrovmeasure.go
 new file mode 100644
-index 0000000..b67ed2e
+index 0000000..c814454
 --- /dev/null
 +++ b/internal/manage/mekrovmeasure.go
 @@ -0,0 +1,610 @@
@@ -214,7 +214,7 @@ index 0000000..b67ed2e
 +		return fail(errors.New("invalid measurement configuration"))
 +	}
 +	if cfg.Mode == "info" {
-+		return e.send(mkMeasureEvent{Type: "ready", Detail: "BackPack v2.2.0 measurement adapter / 2"})
++		return e.send(mkMeasureEvent{Type: "ready", Detail: "BackPack v2.2.0 measurement adapter / 3"})
 +	}
 +	key, err := mkValidate(cfg)
 +	if err != nil {
@@ -949,14 +949,209 @@ index 0000000..d56e77d
 +		t.Fatalf("events=%+v verdict=%+v", events, v)
 +	}
 +}
+diff --git a/internal/utils/network/mekrov_xdi_cleanup_linux.go b/internal/utils/network/mekrov_xdi_cleanup_linux.go
+new file mode 100644
+index 0000000..a9bb9ed
+--- /dev/null
++++ b/internal/utils/network/mekrov_xdi_cleanup_linux.go
+@@ -0,0 +1,80 @@
++//go:build linux
++
++package network
++
++import (
++	"context"
++	"errors"
++	"fmt"
++	"os/exec"
++	"strings"
++	"time"
++)
++
++// CleanupMekrovXDIGuard reuses the original rule builders after a managed
++// process exits, including abnormal termination. No global firewall flush,
++// no wildcard rule removal, and no global sysctl is performed.
++func CleanupMekrovXDIGuard(token string, server, v6 bool) error {
++	tool, rules := mekrovXDIGuardRules(token, server, v6)
++	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
++	defer cancel()
++	return cleanupMekrovRules(ctx, tool, rules, func(ctx context.Context, tool string, args ...string) ([]byte, error) {
++		return exec.CommandContext(ctx, tool, args...).CombinedOutput()
++	})
++}
++
++func mekrovXDIGuardRules(token string, server, v6 bool) (string, [][]string) {
++	tag := xdiTag(token)
++	tool := "iptables"
++	rules := [][]string{xdiAcceptRule(tag, server)}
++	if server {
++		rules = append(rules, xdiEchoRule(tag))
++	}
++	if v6 {
++		tool = "ip6tables"
++		rules = [][]string{xdiAcceptRule6(tag, server)}
++		if server {
++			rules = append(rules, xdiEchoRule6(tag))
++		}
++	}
++	return tool, rules
++}
++
++func cleanupMekrovRules(ctx context.Context, tool string, rules [][]string, run func(context.Context, string, ...string) ([]byte, error)) error {
++	var result error
++	for _, rule := range rules {
++		out, err := run(ctx, tool, append([]string{"-C"}, rule...)...)
++		if err != nil {
++			var exit *exec.ExitError
++			// iptables reports a missing exact rule with exit 1 and this specific
++			// diagnostic. Do not mask permission, lock, or backend errors as absence.
++			if errors.As(err, &exit) && exit.ExitCode() == 1 && ctx.Err() == nil && strings.Contains(strings.ToLower(string(out)), "matching rule exist") {
++				continue
++			}
++			result = errors.Join(result, fmt.Errorf("xDi guard check: %w", err))
++			continue
++		}
++		if _, err := run(ctx, tool, append([]string{"-D"}, rule...)...); err != nil {
++			result = errors.Join(result, fmt.Errorf("xDi guard cleanup: %w", err))
++		}
++	}
++	return result
++}
++
++// InstallMekrovXDIGuard establishes exactly the two original per-token rules (one
++// on a client). Its caller owns cleanup; the main engine stays least-privileged.
++func InstallMekrovXDIGuard(token string, server, v6 bool) error {
++	tag := xdiTag(token)
++	accept := installXdiAcceptRule(tag, server, v6)
++	if !accept.Installed() {
++		return errors.New("xDi guard unavailable: incoming ICMP rule could not be installed")
++	}
++	if server {
++		guard := installXdiEchoGuard(tag, v6)
++		if !guard.Installed() {
++			accept.remove()
++			return errors.New("xDi guard unavailable: duplicate echo suppression could not be installed")
++		}
++	}
++	return nil
++}
+diff --git a/internal/utils/network/mekrov_xdi_cleanup_linux_test.go b/internal/utils/network/mekrov_xdi_cleanup_linux_test.go
+new file mode 100644
+index 0000000..f15e39b
+--- /dev/null
++++ b/internal/utils/network/mekrov_xdi_cleanup_linux_test.go
+@@ -0,0 +1,96 @@
++//go:build linux
++
++package network
++
++import (
++	"context"
++	"errors"
++	"os"
++	"path/filepath"
++	"reflect"
++	"strings"
++	"testing"
++)
++
++func TestMekrovXdiGuardRulesUseUpstreamExactRules(t *testing.T) {
++	tok := "example-test-only"
++	tag := xdiTag(tok)
++	for _, tc := range []struct {
++		server, v6 bool
++		tool       string
++		want       [][]string
++	}{
++		{false, false, "iptables", [][]string{xdiAcceptRule(tag, false)}},
++		{true, false, "iptables", [][]string{xdiAcceptRule(tag, true), xdiEchoRule(tag)}},
++		{false, true, "ip6tables", [][]string{xdiAcceptRule6(tag, false)}},
++		{true, true, "ip6tables", [][]string{xdiAcceptRule6(tag, true), xdiEchoRule6(tag)}},
++	} {
++		tool, rules := mekrovXDIGuardRules(tok, tc.server, tc.v6)
++		if tool != tc.tool || !reflect.DeepEqual(rules, tc.want) {
++			t.Fatal(tool, rules)
++		}
++	}
++}
++func TestMekrovXDICleanupNeverDeletesUncheckedRule(t *testing.T) {
++	tool, rules := mekrovXDIGuardRules("example-token", true, false)
++	var calls [][]string
++	err := cleanupMekrovRules(context.Background(), tool, rules, func(_ context.Context, _ string, args ...string) ([]byte, error) {
++		calls = append(calls, args)
++		if len(calls) == 1 {
++			return nil, errors.New("firewall check refused")
++		}
++		return nil, nil
++	})
++	if err == nil || len(calls) != 3 || calls[0][0] != "-C" || calls[1][0] != "-C" || calls[2][0] != "-D" || !reflect.DeepEqual(calls[2][1:], rules[1]) {
++		t.Fatal(err, calls)
++	}
++}
++
++// Fake iptables in a private directory: exercises real original guard builder
++// and process invocations, never the host firewall.
++func TestMekrovGuardInstallCleanupUsesOnlyOwnedRules(t *testing.T) {
++	dir := t.TempDir()
++	log := filepath.Join(dir, "calls")
++	script := `#!/bin/sh
++printf '%s\n' "$*" >> "$MK_GUARD_LOG"
++case "$1" in
++-C) if [ -f "$MK_GUARD_INSTALLED" ]; then exit 0; else printf 'Bad rule (does a matching rule exist in that chain?).\n' >&2; exit 1; fi;;
++-I) exit 0;;
++-D) exit 0;;
++*) exit 7;;
++esac
++`
++	if err := os.WriteFile(filepath.Join(dir, "iptables"), []byte(script), 0700); err != nil {
++		t.Fatal(err)
++	}
++	t.Setenv("PATH", dir)
++	t.Setenv("MK_GUARD_LOG", log)
++	t.Setenv("MK_GUARD_INSTALLED", filepath.Join(dir, "installed"))
++	tok := "unique-test-only-guard"
++	tag := xdiTag(tok)
++	defer func() {
++		echoRules.Lock()
++		delete(echoRules.users, (&icmpEchoGuard{rule: xdiAcceptRule(tag, true)}).key())
++		delete(echoRules.users, (&icmpEchoGuard{rule: xdiEchoRule(tag)}).key())
++		echoRules.Unlock()
++	}()
++	if err := InstallMekrovXDIGuard(tok, true, false); err != nil {
++		t.Fatal(err)
++	}
++	if err := os.WriteFile(filepath.Join(dir, "installed"), []byte("yes"), 0600); err != nil {
++		t.Fatal(err)
++	}
++	if err := CleanupMekrovXDIGuard(tok, true, false); err != nil {
++		t.Fatal(err)
++	}
++	b, err := os.ReadFile(log)
++	if err != nil {
++		t.Fatal(err)
++	}
++	accept := strings.Join(xdiAcceptRule(tag, true), " ")
++	echo := strings.Join(xdiEchoRule(tag), " ")
++	want := []string{"-C " + accept, "-I " + accept, "-C " + echo, "-I " + echo, "-C " + accept, "-D " + accept, "-C " + echo, "-D " + echo}
++	if got := strings.Split(strings.TrimSpace(string(b)), "\n"); !reflect.DeepEqual(got, want) {
++		t.Fatalf("unexpected commands: %q", got)
++	}
++}
 diff --git a/main.go b/main.go
-index 790dad8..8e8407e 100644
+index 790dad8..de432cb 100644
 --- a/main.go
 +++ b/main.go
-@@ -32,6 +32,14 @@ var logger = utils.NewLogger("info")
+@@ -32,6 +32,21 @@ var logger = utils.NewLogger("info")
  //   - Menu mode:    `backpack`  (no arguments)
  //     Opens the interactive management CLI on the VPS.
  func main() {
++	if len(os.Args) == 4 && os.Args[1] == "mekrov-xdi-guard" {
++		if err := mekrovXDIGuard(os.Args[2], os.Args[3]); err != nil {
++			fmt.Fprintln(os.Stderr, err)
++			os.Exit(1)
++		}
++		return
++	}
 +	if len(os.Args) == 2 && os.Args[1] == "mekrov-measure" {
 +		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 +		defer stop()
@@ -968,3 +1163,76 @@ index 790dad8..8e8407e 100644
  	if len(os.Args) > 1 && os.Args[1] == "awg" {
  		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
  		defer stop()
+diff --git a/mekrov_xdi_cleanup.go b/mekrov_xdi_cleanup.go
+new file mode 100644
+index 0000000..3404f0b
+--- /dev/null
++++ b/mekrov_xdi_cleanup.go
+@@ -0,0 +1,54 @@
++//go:build linux
++
++// Mekrov adapter: cleanup only the upstream guard for the stopped, local xDi instance.
++package main
++
++import (
++	"errors"
++	"github.com/BurntSushi/toml"
++	"github.com/backpack/backpack/config"
++	"github.com/backpack/backpack/internal/utils/network"
++	"net"
++	"os"
++	"syscall"
++)
++
++func mekrovXDIGuard(action, path string) error {
++	if action != "install" && action != "cleanup" {
++		return errors.New("xDi guard: invalid action")
++	}
++	// The engine PATH deliberately excludes host firewall tools; only this fixed
++	// pre/post helper receives the trusted, system-only PATH.
++	if err := os.Setenv("PATH", "/usr/sbin:/usr/bin:/sbin:/bin"); err != nil {
++		return err
++	}
++	st, err := os.Lstat(path)
++	if err != nil || !st.Mode().IsRegular() || st.Mode().Perm()&0077 != 0 || st.Size() > 65536 {
++		return errors.New("xDi cleanup: unsafe local config")
++	}
++	if owner, ok := st.Sys().(*syscall.Stat_t); !ok || owner.Uid != 0 {
++		return errors.New("xDi guard: config must be root owned")
++	}
++	var cfg config.Config
++	if _, err = toml.DecodeFile(path, &cfg); err != nil {
++		return errors.New("xDi cleanup: invalid local config")
++	}
++	server := cfg.Server.Transport == config.XDI && cfg.Server.BindAddr != ""
++	client := cfg.Client.Transport == config.XDI && cfg.Client.RemoteAddr != ""
++	if server == client {
++		return errors.New("xDi cleanup: expected exactly one xDi role")
++	}
++	addr, token := cfg.Client.RemoteAddr, cfg.Client.Token
++	if server {
++		addr, token = cfg.Server.BindAddr, cfg.Server.Token
++	}
++	host, _, err := net.SplitHostPort(addr)
++	ip := net.ParseIP(host)
++	if err != nil || ip == nil || token == "" {
++		return errors.New("xDi cleanup: invalid peer or missing token")
++	}
++	if action == "install" {
++		return network.InstallMekrovXDIGuard(token, server, ip.To4() == nil)
++	}
++	return network.CleanupMekrovXDIGuard(token, server, ip.To4() == nil)
++}
+diff --git a/mekrov_xdi_cleanup_other.go b/mekrov_xdi_cleanup_other.go
+new file mode 100644
+index 0000000..9984f8c
+--- /dev/null
++++ b/mekrov_xdi_cleanup_other.go
+@@ -0,0 +1,7 @@
++//go:build !linux
++
++package main
++
++import "errors"
++
++func mekrovXDIGuard(action, path string) error { return errors.New("xDi guard requires Linux") }
