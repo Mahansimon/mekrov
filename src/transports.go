@@ -97,6 +97,9 @@ func wrapYam(conn net.Conn, server bool, configs ...Config) (Session, error) {
 	switch carrier := conn.(type) {
 	case *noiseRecord:
 		_, nativeTCP = carrier.Conn.(*net.TCPConn)
+		if c.PacketCarrier == nativePacketLabMode {
+			nativeTCP = true
+		}
 	case *recordConn:
 		nativeTCP = true
 	}
@@ -947,6 +950,9 @@ func wrapWebClient(raw net.Conn, c Config) (Session, error) {
 	return s, e
 }
 func listenTransport(c Config, ep Endpoint) (Acceptor, error) {
+	if c.PacketCarrier == nativePacketLabMode && ep.Transport == "mekrov-tcp" {
+		return listenNativePacketEndpoint(c, ep)
+	}
 	switch ep.Transport {
 	case "wss", "h2", "h3":
 		return newWebAcceptor(c, ep)
@@ -984,6 +990,9 @@ func listenTransport(c Config, ep Endpoint) (Acceptor, error) {
 	}
 }
 func dialTransport(ctx context.Context, c Config, ep Endpoint) (session Session, err error) {
+	if c.PacketCarrier == nativePacketLabMode && ep.Transport == "mekrov-tcp" {
+		return dialNativePacketEndpoint(ctx, c, ep)
+	}
 	if c.TLSHybridOnly && ep.Transport != "mekrov-tcp" && ep.Transport != "dtls" {
 		defer func() {
 			if err != nil {

@@ -39,6 +39,7 @@ type Endpoint struct {
 	Address   string `json:"address"`
 }
 type Config struct {
+	PacketCarrier     string     `json:"packetCarrier,omitempty"`
 	ResumeTCP         *bool      `json:"resumeTCP,omitempty"`
 	Name              string     `json:"name"`
 	Role              string     `json:"role"`
@@ -78,6 +79,7 @@ type Config struct {
 	TunnelMTU         int        `json:"tunMTU,omitempty"`
 }
 type Pair struct {
+	PacketCarrier  string     `json:"packetCarrier,omitempty"`
 	ResumeTCP      *bool      `json:"resumeTCP,omitempty"`
 	V              int        `json:"v"`
 	Name           string     `json:"name"`
@@ -182,6 +184,9 @@ func (c Config) Validate() error {
 			return errors.New("DTLS supports UDP service mode only")
 		}
 		seen[ep.Transport] = true
+	}
+	if e := checkNativePacketMode(c); e != nil {
+		return e
 	}
 	if e := validateRuntimeSettings(c); e != nil {
 		return e
@@ -437,7 +442,7 @@ func makePair(c Config) (string, error) {
 	if c.Role != "server" {
 		return "", errors.New("only server can export pair")
 	}
-	p := Pair{V: 1, Name: c.Name, Direction: c.Direction, Mode: c.Mode, Profile: c.Profile, Host: c.Host, Endpoints: c.Endpoints, ServicePort: c.ServicePort, TargetPort: c.TargetPort, Token: c.Token, CertPEM: c.CertPEM, PrivacyPadding: c.PrivacyPadding, NoisePublic: c.NoisePublic, NoiseCipher: c.NoiseCipher, NoiseOverWeb: c.NoiseOverWeb, TLSHybridOnly: c.TLSHybridOnly, DTLSMutualAuth: c.DTLSMutualAuth, Overlay4: c.Overlay4, Peer4: c.Peer4, Overlay6: c.Overlay6, Peer6: c.Peer6, TUNForward: c.TUNForward, TUNRelayPort: c.TUNRelayPort, TunnelMTU: c.TunnelMTU}
+	p := Pair{PacketCarrier: c.PacketCarrier, V: 1, Name: c.Name, Direction: c.Direction, Mode: c.Mode, Profile: c.Profile, Host: c.Host, Endpoints: c.Endpoints, ServicePort: c.ServicePort, TargetPort: c.TargetPort, Token: c.Token, CertPEM: c.CertPEM, PrivacyPadding: c.PrivacyPadding, NoisePublic: c.NoisePublic, NoiseCipher: c.NoiseCipher, NoiseOverWeb: c.NoiseOverWeb, TLSHybridOnly: c.TLSHybridOnly, DTLSMutualAuth: c.DTLSMutualAuth, Overlay4: c.Overlay4, Peer4: c.Peer4, Overlay6: c.Overlay6, Peer6: c.Peer6, TUNForward: c.TUNForward, TUNRelayPort: c.TUNRelayPort, TunnelMTU: c.TunnelMTU}
 	b, e := json.Marshal(p)
 	if e != nil {
 		return "", e
@@ -472,7 +477,7 @@ func parsePair(link string) (Config, error) {
 	if ip, e := netip.ParseAddr(p.Host); e == nil && ip.Is6() {
 		bind = "::"
 	}
-	c := Config{ResumeTCP: p.ResumeTCP, Name: p.Name, Role: "client", Direction: p.Direction, Mode: p.Mode, Profile: p.Profile, Host: p.Host, Endpoints: p.Endpoints, ListenHost: bind, ServicePort: p.ServicePort, TargetHost: "127.0.0.1", TargetPort: p.TargetPort, Token: p.Token, CertPEM: p.CertPEM, MaxStreams: defaultMaxStreams, PrivacyPadding: p.PrivacyPadding, NoisePublic: p.NoisePublic, NoiseCipher: p.NoiseCipher, NoiseOverWeb: p.NoiseOverWeb, TLSHybridOnly: p.TLSHybridOnly, DTLSMutualAuth: p.DTLSMutualAuth, TUNForward: p.TUNForward, TUNRelayPort: p.TUNRelayPort, TunnelMTU: p.TunnelMTU}
+	c := Config{PacketCarrier: p.PacketCarrier, ResumeTCP: p.ResumeTCP, Name: p.Name, Role: "client", Direction: p.Direction, Mode: p.Mode, Profile: p.Profile, Host: p.Host, Endpoints: p.Endpoints, ListenHost: bind, ServicePort: p.ServicePort, TargetHost: "127.0.0.1", TargetPort: p.TargetPort, Token: p.Token, CertPEM: p.CertPEM, MaxStreams: defaultMaxStreams, PrivacyPadding: p.PrivacyPadding, NoisePublic: p.NoisePublic, NoiseCipher: p.NoiseCipher, NoiseOverWeb: p.NoiseOverWeb, TLSHybridOnly: p.TLSHybridOnly, DTLSMutualAuth: p.DTLSMutualAuth, TUNForward: p.TUNForward, TUNRelayPort: p.TUNRelayPort, TunnelMTU: p.TunnelMTU}
 	if c.Mode == "tun" {
 		c.Overlay4, c.Peer4, c.Overlay6, c.Peer6 = p.Peer4, p.Overlay4, p.Peer6, p.Overlay6
 	}
