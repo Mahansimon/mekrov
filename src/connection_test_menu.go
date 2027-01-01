@@ -14,9 +14,17 @@ func connectionTestMenu() error {
 	}
 	switch choice {
 	case "1":
-		return runConnectionTestServer()
+		if err := runConnectionTestServer(); err != nil {
+			return err
+		}
+		pause()
+		return nil
 	case "2":
-		return runConnectionTestClient()
+		if err := runConnectionTestClient(); err != nil {
+			return err
+		}
+		pause()
+		return nil
 	default:
 		return nil
 	}

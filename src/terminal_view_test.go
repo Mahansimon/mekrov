@@ -70,3 +70,75 @@ func TestTerminalWrappingNarrow(t *testing.T) {
 		t.Fatalf("fit label %q", got)
 	}
 }
+
+func TestHomeResponsiveMenu(t *testing.T) {
+	t.Setenv("NO_COLOR", "1")
+	for _, width := range []int{24, 28, 32, 40, 48, 59, 60, 64, 72, 80} {
+		t.Run(fmt.Sprint(width), func(t *testing.T) {
+			out := uiInput(t, "", func() {
+				drawHomeWidth(4, 2, []homeTunnel{
+					{name: "test-tunnel-a-very-long-name", available: true, stats: Stats{PeerState: stateConnected, StreamLimit: 25000000, StreamSlotsUsed: 20000000}},
+					{name: "test", available: true, stats: Stats{PeerState: stateWaiting}},
+					{name: "unreachable"},
+				}, width)
+			})
+			for _, line := range strings.Split(out, "\n") {
+				if runeLen(line) > width {
+					t.Fatalf("home line wider than %d: %q", width, line)
+				}
+			}
+			for _, s := range homeSections {
+				for _, a := range s.rows {
+					prefix := fmt.Sprintf("  %02d  ", a.number)
+					if n := strings.Count(out, prefix); n != 1 {
+						t.Errorf("width %d action %d rendered %d times", width, a.number, n)
+					}
+					content := width - 2
+					if width >= 60 {
+						content = (content - 3) / 2
+					}
+					var restored []string
+					for i, line := range homeActionLines(a, content) {
+						if line.width != runeLen(line.styled) || line.width > content {
+							t.Fatalf("action %d width mismatch: %+v", a.number, line)
+						}
+						value := strings.TrimSpace(line.styled)
+						if i == 0 {
+							value = strings.TrimSpace(strings.TrimPrefix(value, fmt.Sprintf("%02d", a.number)))
+							if runeLen(value) > 0 && !strings.HasPrefix(a.label, value) {
+								// Decorative icon in a fitting row; keep the label.
+								value = strings.TrimSpace(strings.Join(strings.Fields(value)[1:], " "))
+							}
+						}
+						restored = append(restored, value)
+					}
+					if got := strings.Join(restored, " "); got != a.label {
+						t.Fatalf("action %d lost label: %q != %q", a.number, got, a.label)
+					}
+				}
+			}
+			for _, want := range []string{"TEST & ICMP", "Mekrov xDiRvs", "Connection Test", "Connected", "Waiting", "Unavailable", "+1 more"} {
+				if !strings.Contains(out, want) {
+					t.Errorf("expected %q in width %d output", want, width)
+				}
+			}
+		})
+	}
+}
+
+func TestHomeWideGroupsUseFewerRows(t *testing.T) {
+	narrow := homeMenuLines(48)
+	wide := homeMenuLines(80)
+	if len(wide) >= len(narrow) || len(wide) > 15 {
+		t.Fatalf("wide home layout still too tall: narrow=%d wide=%d", len(narrow), len(wide))
+	}
+	for _, group := range homeSections {
+		if group.title == "TEST & ICMP" {
+			if len(group.rows) != 2 || group.rows[0].number != 13 || group.rows[1].number != 14 {
+				t.Fatal("connection test and independent ICMP menu IDs changed")
+			}
+			return
+		}
+	}
+	t.Fatal("missing separate test / ICMP menu group")
+}

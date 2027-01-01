@@ -30,10 +30,10 @@ type homeAction struct {
 
 // Old action IDs are deliberately stable; new entries are appended.
 var homeSections = []homeSection{
-	{"CONNECT", []homeAction{{1, "Create Server"}, {2, "Create Client"}, {3, "Manage Tunnels"}}},
+	{"TUNNELS", []homeAction{{1, "Create Server"}, {2, "Create Client"}, {3, "Manage Tunnels"}}},
 	{"NETWORK", []homeAction{{4, "Smart Tunneling"}, {5, "Gaming Mode"}, {6, "Benchmark"}, {7, "TUN Network"}, {8, "FRP Port Forwarding"}}},
 	{"SYSTEM", []homeAction{{9, "Doctor & Settings"}, {10, "Live Analytics"}, {11, "Backup & Restore"}, {12, "Update Mekrov"}}},
-	{"TOOLS", []homeAction{{13, "Connection Test"}, {14, "Mekrov xDiRvs"}}},
+	{"TEST & ICMP", []homeAction{{13, "Connection Test"}, {14, "Mekrov xDiRvs"}}},
 }
 
 func homeSnapshot(ns []string) []homeTunnel {
@@ -119,29 +119,124 @@ func valueBar(used, limit, width int, accent string) string {
 	return color(strings.Repeat("━", n), accent, true) + color(strings.Repeat("━", width-n), "rule", false)
 }
 
-func homeBanner() {
-	// Avoid block art wider than a mobile pane. The network motif indicates the
-	// product, not the current connection state.
-	w := columns() - 2
+// A home line tracks its display width independently of ANSI styling.
+// The glyphs used here are all single-column terminal symbols, not emoji.
+type homeLine struct {
+	styled string
+	width  int
+}
+
+func homeStyled(s, accent string, bold bool) homeLine {
+	return homeLine{styled: color(s, accent, bold), width: runeLen(s)}
+}
+
+func homeJoin(parts ...homeLine) homeLine {
+	var line homeLine
+	for _, part := range parts {
+		line.styled += part.styled
+		line.width += part.width
+	}
+	return line
+}
+
+func homePlain(s string) homeLine {
+	return homeLine{styled: s, width: runeLen(s)}
+}
+
+func homeSpaces(n int) homeLine {
+	return homePlain(strings.Repeat(" ", max(0, n)))
+}
+
+func homeBanner(width int) {
+	// Preserve the familiar wordmark, version and accent rule. The shorter
+	// subtitle avoids a gratuitous wrap in the phone portrait layout.
+	w := width - 2
 	left := "◈  MEKROV"
 	right := "v" + version
 	fmt.Println("  " + color(left, "ice", true) + strings.Repeat(" ", max(1, w-runeLen(left)-runeLen(right))) + color(right, "dim", false))
-	text("  T U N N E L   E N G I N E", "dim")
-	// Keep contrast with normal Termius backgrounds; never force terminal colors.
+	fmt.Println("  " + color("TUNNEL ENGINE", "dim", false))
 	fmt.Println("  " + color(strings.Repeat("━", min(10, w)), "blue", true) + color(strings.Repeat("━", max(0, w-10)), "rule", false))
 }
 
-func homeRow(n int, label string) {
-	icons := []string{"×", "↗", "↙", "◇", "◎", "✦", "▥", "▦", "⇄", "⊕", "≋", "▣", "↻"}
-	icon := "◇"
-	if n >= 0 && n < len(icons) {
-		icon = icons[n]
+func homeActionLines(a homeAction, width int) []homeLine {
+	icons := []string{"×", "↗", "↙", "◇", "◎", "✦", "▥", "▦", "⇄", "⊕", "≋", "▣", "↻", "⊙", "≋"}
+	icon := "◇ "
+	if a.number >= 0 && a.number < len(icons) {
+		icon = icons[a.number] + " "
 	}
-	prefix := fmt.Sprintf("%02d", n)
-	fmt.Println("  " + color(prefix, "blue", true) + "  " + color(icon, "ice", false) + " " + color(label, "white", false))
+	prefix := fmt.Sprintf("%02d  ", a.number)
+	if runeLen(prefix+icon+a.label) > width {
+		// Keep the action number and every character of its name on narrow
+		// screens. Only the decorative icon may be omitted.
+		icon = ""
+	}
+	pad := runeLen(prefix + icon)
+	var out []homeLine
+	for i, label := range terminalWrap(a.label, max(1, width-pad)) {
+		if i == 0 {
+			out = append(out, homeJoin(homeStyled(prefix, "blue", true), homeStyled(icon, "ice", false), homeStyled(label, "white", false)))
+		} else {
+			out = append(out, homeJoin(homeSpaces(pad), homeStyled(label, "white", false)))
+		}
+	}
+	return out
 }
 
-func homeStatusLine(t homeTunnel) {
+func homeSectionLines(s homeSection, width int) []homeLine {
+	lines := []homeLine{homeStyled("▸ "+s.title, "ice", true)}
+	for _, a := range s.rows {
+		lines = append(lines, homeActionLines(a, width)...)
+	}
+	return lines
+}
+
+// On landscape/wide terminals the menu is a compact grid of four ordered
+// groups. On portrait terminals it is an intact, single-column numbered list.
+// IDs and action labels are unchanged in both presentations.
+func homeMenuLines(width int) []homeLine {
+	content := width - 2
+	indent := homeSpaces(2)
+	var lines []homeLine
+	if width >= 60 {
+		const gap = 3
+		leftWidth := (content - gap) / 2
+		rightWidth := content - gap - leftWidth
+		for i := 0; i < len(homeSections); i += 2 {
+			if i != 0 {
+				lines = append(lines, homePlain(""))
+			}
+			left := homeSectionLines(homeSections[i], leftWidth)
+			right := homeSectionLines(homeSections[i+1], rightWidth)
+			for row := 0; row < max(len(left), len(right)); row++ {
+				var l, r homeLine
+				if row < len(left) {
+					l = left[row]
+				}
+				if row < len(right) {
+					r = right[row]
+				}
+				if r.width == 0 {
+					lines = append(lines, homeJoin(indent, l))
+				} else {
+					lines = append(lines, homeJoin(indent, l, homeSpaces(leftWidth+gap-l.width), r))
+				}
+			}
+		}
+	} else {
+		for _, section := range homeSections {
+			for _, line := range homeSectionLines(section, content) {
+				lines = append(lines, homeJoin(indent, line))
+			}
+		}
+	}
+	lines = append(lines, homePlain(""))
+	for _, line := range homeActionLines(homeAction{0, "Exit"}, content) {
+		lines = append(lines, homeJoin(indent, line))
+	}
+	return lines
+}
+
+func homeStatusLine(t homeTunnel, width int) {
 	state, col, icon := "Unavailable", "dim", "○"
 	if t.available {
 		state = nativeConnectionView(t.stats).state
@@ -154,37 +249,54 @@ func homeStatusLine(t homeTunnel) {
 			col, icon = "gold", "◌"
 		}
 	}
-	space := max(1, columns()-6-runeLen(state))
+	space := max(1, width-6-runeLen(state))
 	fmt.Println("  " + color(icon+" ", col, true) + color(fitLabel(t.name, space), "white", true) + "  " + color(state, col, false))
 	if t.available && t.stats.StreamLimit > 0 {
 		s := t.stats
 		caption := fmt.Sprintf("%d/%d slots", s.StreamSlotsUsed, s.StreamLimit)
-		width := max(4, min(20, columns()-7-runeLen(caption)))
-		fmt.Println("    " + valueBar(s.StreamSlotsUsed, s.StreamLimit, width, col) + "  " + color(caption, "dim", false))
+		barWidth := min(16, width-6-runeLen(caption))
+		if barWidth >= 4 {
+			fmt.Println("    " + valueBar(s.StreamSlotsUsed, s.StreamLimit, barWidth, col) + "  " + color(caption, "dim", false))
+		} else {
+			for _, line := range terminalWrap(caption, width-4) {
+				fmt.Println("    " + color(line, "dim", false))
+			}
+		}
 	}
 }
 
-func drawHome(totalNative, totalFRP int, ts []homeTunnel) {
-	homeBanner()
-	text(fmt.Sprintf("  %d core  ·  %d FRP configured", totalNative, totalFRP), "white")
+func homeCaption(s string, width int, accent string) {
+	if runeLen(s) <= width-2 {
+		fmt.Println("  " + color(s, accent, false))
+		return
+	}
+	for _, line := range terminalWrap(s, width-2) {
+		fmt.Println("  " + color(line, accent, false))
+	}
+}
+
+func drawHomeWidth(totalNative, totalFRP int, ts []homeTunnel, width int) {
+	homeBanner(width)
+	// The counters describe only the engines the existing caller supplies.
+	// In particular, do not imply that no independent ICMP tunnel exists.
+	homeCaption(fmt.Sprintf("%d core  ·  %d FRP configured", totalNative, totalFRP), width, "white")
 	if totalNative == 0 {
-		text("  ○  No core tunnel configured", "dim")
+		homeCaption("○ No core tunnel configured", width, "dim")
 	} else {
 		for _, t := range ts {
-			homeStatusLine(t)
+			homeStatusLine(t, width)
 		}
 		if totalNative > len(ts) {
-			text(fmt.Sprintf("  +%d more in Manage Tunnels", totalNative-len(ts)), "dim")
+			homeCaption(fmt.Sprintf("+%d more in Manage Tunnels", totalNative-len(ts)), width, "dim")
 		}
 	}
-	for _, section := range homeSections {
-		fmt.Println()
-		fmt.Println("  " + color("▸ "+section.title, "ice", true))
-		for _, option := range section.rows {
-			homeRow(option.number, option.label)
-		}
-	}
-	homeRow(0, "Exit")
 	fmt.Println()
-	fmt.Println("  " + color(strings.Repeat("─", columns()-2), "rule", false))
+	for _, line := range homeMenuLines(width) {
+		fmt.Println(line.styled)
+	}
+	fmt.Println("  " + color(strings.Repeat("─", width-2), "rule", false))
+}
+
+func drawHome(totalNative, totalFRP int, ts []homeTunnel) {
+	drawHomeWidth(totalNative, totalFRP, ts, columns())
 }

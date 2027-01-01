@@ -1,43 +1,45 @@
-# Connection Test (actual two-host test)
+# Connection Test (0.2.21)
 
-The quick Connection Test is distinct from live analytics and synthetic local
-benchmarking. On the listening host it creates independent temporary carrier
-instances, one private test plan/link and unique per-case credentials. On the
-connecting host the same Mekrov build imports that link, starts the matching
-carriers and authenticated localhost test backends. Select all regular
-transports or a single case. Ethernet and Mekrov xDiRvs are explicit optional
-tests and require the corresponding available raw-socket implementation.
+Menu 13 starts temporary tests on the Iran/listening host. Select Full Test
+or Gaming and all or selected carriers, then paste one private link on the
+foreign/connecting host. The menu displays a single compact changing row for
+each transport, with actual echo counts, verdicts, ping and peak speed (or
+jitter and loss). The same authenticated result is sent to the foreign host.
+Failures can be expanded after the verdict and temporary instances are removed
+before returning to the main menu. Normal service logs remain unchanged.
 
-Supported rows: Mekrov TCP, TCP/TLS, WSS, HTTP/2, HTTP/3, QUIC Streams, QUIC
-Datagrams, KCP+FEC, KCP-lite, DTLS; the installed FRP TCP, QUIC and KCP
-adapters. Smart Auto and KCP Auto select among underlying transport rows.
-The existing extended real-host TUN and forwarding test remains separate.
+The measurement routines are **the pinned BackPack v2.2.0 implementation**:
+`ctProbe`, `ctEcho` and `ctSpeed`, not the original five-probe payload ramp.
+`ctProbeDial` is a small extraction of the upstream dial dependency, preserving
+its algorithm; the adapter wraps the native forwarded local endpoint with
+unique per-test challenge authentication and authenticated result delivery.
+The xDiRvs executable adds `mekrov-measure` as a private JSON/NDJSON subcommand.
+No BackPack source is linked into the native MIT Mekrov executable. Its
+corresponding AGPL-3.0 source and the adapter patch are distributed separately.
 
-Each row tests authenticated real application traffic over its own carrier:
-there is no Smart route fallback to another transport. A random challenge nonce,
-per-case HMAC and SHA-256 integrity proof reject stale, unrelated or corrupt
-responses. Probe RTT includes local stream setup and application round trip.
-Stream UP/DOWN separately ramp 64 KiB, 512 KiB, 2 MiB and 4 MiB (stop if a
-sample takes at least 1.5 s); the reported Mbps is the last fully verified
-sample's application payload divided by elapsed time, including setup and
-verification. At most 6.5625 MiB is sent each direction per stream test. Native
-UDP rows use 16 parallel 1024-byte datagrams per direction; datagram goodput
-is not line capacity or comparable to stream throughput. Only complete probe
-and both directional transfer checks yield PASS. Partial failures include actual
-verified byte counts, never synthetic zero speed. Unavailable raw capabilities
-or adapters are failures/not tested, not a native surrogate or mock success.
+Full Test runs 60 one-second random echoes on the persistent connection,
+reconnecting only after loss, followed by upstream staged 4/16/32/64-stream
+speed measurements with verified received bytes and peak one-second windows.
+Stability cases run in parallel; speed measurements run sequentially to avoid
+self-interference. Gaming runs 300 echoes at 100ms intervals, without a speed
+test. UDP rows show no speed in Full Test. Full Test may consume substantial
+traffic; select only needed carriers or Gaming to reduce impact. A full run
+can take many minutes and is bounded to 25 minutes on Iran, 28 on Kharej.
 
-Native tests run in-process with independent paired port allocations; FRP
-uses the installed binary in a private temporary directory and child process.
-The optional xDiRvs adapter uses a separately managed temporary instance.
-Published test ports and remote test backends bind to localhost. No existing
-service, saved configuration, firewall rule or host network tuning is changed.
-Port conflicts are failures; no existing listener is stopped. Tests have
-bounded per-operation, per-route and total deadlines. After measurement the
-server sends an authenticated finish marker through a reachable carrier so the
-client can clean up automatically; if none works, Ctrl+C and the deadline
-remain available. Do not share the private test link publicly.
+Supported cases: Mekrov TCP, TCP/TLS, WSS, HTTP/2, HTTP/3, QUIC Streams, QUIC
+Datagrams, KCP+FEC, KCP-lite, DTLS; the installed FRP TCP, QUIC and KCP adapters;
+optional Ethernet and xDiRvs. Existing extended TUN tests are separate.
+No production tunnel configuration, host firewall rule, or network tuning is
+changed. The test-specific xDiRvs unit has a 30-minute hard bound and no restart.
+Each native test still uses the selected actual carrier, never a fallback to
+another transport. Raw modes must work on the hosts to pass.
 
-Local tests exercise actual loopback native engines and installed FRP binaries;
-they are not real WAN validation, throughput commitments, ICMP/Ethernet reachability
-claims, or a successful test of any unprivileged raw-socket transport.
+## Build and custody
+
+Apply `scripts/backpack-mekrov-measure.patch` to exactly upstream commit
+`01256adbb7d218b1de40f5e3cca0905a45aaeacb`; build one independent executable
+with the patched source and provide the complete corresponding source. Run
+`MEKROV_MEASURE_TEST_BINARY=/path/to/patched/binary go test -race ./...` in
+`src/` to verify the actual external measurement component on local carriers.
+The candidate is not a WAN certification, and the previous 0.2.20 executable
+lacks the measurement subcommand. Both sides need the matching complete bundle.

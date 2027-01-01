@@ -15,7 +15,7 @@
 </div>
 
 ```bash
-curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https://github.com/Mahansimon/mekrov/releases/download/v0.2.20/Mekrov-0.2.20.sh -o mekrov.sh && echo '289990d7af3ad2110083abb5dc9812913055fdee8bf131f98f7459289494d067  mekrov.sh' | sha256sum -c - && sudo bash mekrov.sh
+curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https://github.com/Mahansimon/mekrov/releases/download/v0.2.21/Mekrov-0.2.21.sh -o mekrov.sh && echo 'f0ca9d8a80df1678ecba303d96777239ed1cbaf90673a3b6abbbd92967d1a27a  mekrov.sh' | sha256sum -c - && sudo bash mekrov.sh
 ```
 
 <div dir="rtl">
@@ -25,7 +25,7 @@ curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https
 </div>
 
 ```bash
-curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https://github.com/Mahansimon/mekrov/releases/download/v0.2.20/Mekrov-0.2.20-arm64.sh -o mekrov.sh && echo 'e82940e68d90d4921ccf40ec66e807bd08ca051a1ac4f97cd31199de55ff294b  mekrov.sh' | sha256sum -c - && sudo bash mekrov.sh
+curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https://github.com/Mahansimon/mekrov/releases/download/v0.2.21/Mekrov-0.2.21-arm64.sh -o mekrov.sh && echo '445d74f2165feca650f1cf25b935fb41d01aa1bee56dc9f719790730a17c2c9b  mekrov.sh' | sha256sum -c - && sudo bash mekrov.sh
 ```
 
 <div dir="rtl">
@@ -38,8 +38,10 @@ curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https
 
 فقط فایل مناسب معماری سرور را دانلود و منتقل کنید؛ همه اجزا داخل آن هستند و نیازی به دانلود پکیج در زمان نصب نیست.
 
-- [x86_64](https://github.com/Mahansimon/mekrov/releases/download/v0.2.20/Mekrov-0.2.20.sh): `sudo bash Mekrov-0.2.20.sh`
-- [ARM64](https://github.com/Mahansimon/mekrov/releases/download/v0.2.20/Mekrov-0.2.20-arm64.sh): `sudo bash Mekrov-0.2.20-arm64.sh`
+- [x86_64](https://github.com/Mahansimon/mekrov/releases/download/v0.2.21/Mekrov-0.2.21.sh): `sudo bash Mekrov-0.2.21.sh`
+- [ARM64](https://github.com/Mahansimon/mekrov/releases/download/v0.2.21/Mekrov-0.2.21-arm64.sh): `sudo bash Mekrov-0.2.21-arm64.sh`
+
+**۰٫۲٫۲۱:** منوی مرتب و Connection Test با موتور سنجش اصلی BackPack v2.2.0؛ آزمایش پایداری ۶۰ پروب، سرعت چندجریانی، Gaming با ۳۰۰ پروب و جدول زنده دوطرفه. تنظیمات تانل اصلی Ethernet و ICMP و اصلاحات قبلی حفظ شده‌اند. [راهنمای آزمون](docs/CONNECTION-TEST-REVIEW.md).
 
 **۰٫۲٫۲۰:** رفع شکست راه‌اندازی Ethernet در کش خالی MAC؛  Connection Test برای آزمایش مستقل و محدود اتصال، صحت انتقال، سرعت و RTT بین دو سرور، به‌علاوه موتور جداگانه Mekrov xDiRvs مبتنی بر نسخهٔ دست‌نخورده موتور ICMP. هسته گزینه ۹ و Ethernet قبلی حفظ شده‌اند. عملکرد مسیر واقعی ICMP به شبکه و تنظیمات میزبان بستگی دارد.
 

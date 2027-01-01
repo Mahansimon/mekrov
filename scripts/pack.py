@@ -3,7 +3,7 @@ import argparse,base64,hashlib,tarfile,io,lzma,struct
 parser=argparse.ArgumentParser(description="Build an offline native Mekrov installer")
 parser.add_argument("--arch",choices=("amd64","arm64"),default="amd64")
 args=parser.parse_args()
-version="0.2.20"
+version="0.2.21"
 uname_arch,elf_machine,suffix={"amd64":("x86_64",62,""),"arm64":("aarch64",183,"-arm64")}[args.arch]
 filename=f"Mekrov-{version}{suffix}.sh"
 p=Path("payload")
@@ -30,7 +30,7 @@ set -euo pipefail
 umask 077
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/sbin:/usr/local/bin
 die(){ printf 'Mekrov: %s\n' "$*" >&2; exit 1; }
-for cmd in base64 tar xz sha256sum mktemp; do command -v "$cmd" >/dev/null 2>&1 || die "Missing prerequisite: $cmd"; done
+for cmd in base64 tar xz sha256sum mktemp grep; do command -v "$cmd" >/dev/null 2>&1 || die "Missing prerequisite: $cmd"; done
 [[ "$(uname -m)" == MEKROV_UNAME && "$(uname -s)" == Linux ]] || die "This bundle requires Linux MEKROV_UNAME"
 work="$(mktemp -d)"
 trap 'rm -rf -- "$work"' EXIT
@@ -45,6 +45,7 @@ mkdir "$work/files"; tar -xJf "$work/payload.tar.xz" -C "$work/files" --no-same-
  printf '%s  %s\n' 'MEKROV_HASH' mekrov 'FRPC_HASH' frpc 'FRPS_HASH' frps 'XDI_HASH' mekrov-xdirvs | sha256sum -c --status
 ) || die "Binary checksum mismatch"
 chmod 755 "$work/files/mekrov" "$work/files/frpc" "$work/files/frps" "$work/files/mekrov-xdirvs"
+printf '%s' '{"mode":"info"}' | "$work/files/mekrov-xdirvs" mekrov-measure | grep -q '"type":"ready"' || die "Missing compatible Connection Test component"
 if [[ "${1:-}" == "--verify-bundle" ]]; then
  "$work/files/mekrov" --version
  "$work/files/frps" --version

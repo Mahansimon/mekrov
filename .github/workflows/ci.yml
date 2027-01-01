@@ -49,12 +49,17 @@ jobs:
           git -C "$dir" fetch --depth=1 origin "$commit"
           git -C "$dir" checkout --detach "$commit"
           test "$(git -C "$dir" rev-parse HEAD)" = "$commit"
+          git -C "$dir" apply --check "$GITHUB_WORKSPACE/scripts/backpack-mekrov-measure.patch"
+          git -C "$dir" apply "$GITHUB_WORKSPACE/scripts/backpack-mekrov-measure.patch"
           cd "$dir"
           go mod download
           go mod verify
+          CGO_ENABLED=0 go test -tags netgo,osusergo -run '^TestMekrovMeasure' -count=1 -timeout=3m ./internal/manage
           CGO_ENABLED=0 go build -buildvcs=false -trimpath -tags netgo,osusergo -ldflags '-s -w' -o "$RUNNER_TEMP/mekrov-xdirvs-test" .
           "$RUNNER_TEMP/mekrov-xdirvs-test" -v
+          printf '%s' '{"mode":"info"}' | "$RUNNER_TEMP/mekrov-xdirvs-test" mekrov-measure | grep -q '"type":"ready"'
           printf 'XDI_BACKPACK_TEST_BINARY=%s\n' "$RUNNER_TEMP/mekrov-xdirvs-test" >> "$GITHUB_ENV"
+          printf 'MEKROV_MEASURE_TEST_BINARY=%s\n' "$RUNNER_TEMP/mekrov-xdirvs-test" >> "$GITHUB_ENV"
       - name: Verify the embedded public release key
         run: |
           python3 - <<'PYKEY'

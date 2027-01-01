@@ -14,22 +14,24 @@ Linux x86_64 (amd64) or aarch64 (ARM64) · systemd. Check your server with `unam
 
 **Online · x86_64**
 ```bash
-curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https://github.com/Mahansimon/mekrov/releases/download/v0.2.20/Mekrov-0.2.20.sh -o mekrov.sh && echo '289990d7af3ad2110083abb5dc9812913055fdee8bf131f98f7459289494d067  mekrov.sh' | sha256sum -c - && sudo bash mekrov.sh
+curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https://github.com/Mahansimon/mekrov/releases/download/v0.2.21/Mekrov-0.2.21.sh -o mekrov.sh && echo 'f0ca9d8a80df1678ecba303d96777239ed1cbaf90673a3b6abbbd92967d1a27a  mekrov.sh' | sha256sum -c - && sudo bash mekrov.sh
 ```
 
 **Online · ARM64**
 ```bash
-curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https://github.com/Mahansimon/mekrov/releases/download/v0.2.20/Mekrov-0.2.20-arm64.sh -o mekrov.sh && echo 'e82940e68d90d4921ccf40ec66e807bd08ca051a1ac4f97cd31199de55ff294b  mekrov.sh' | sha256sum -c - && sudo bash mekrov.sh
+curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https://github.com/Mahansimon/mekrov/releases/download/v0.2.21/Mekrov-0.2.21-arm64.sh -o mekrov.sh && echo '445d74f2165feca650f1cf25b935fb41d01aa1bee56dc9f719790730a17c2c9b  mekrov.sh' | sha256sum -c - && sudo bash mekrov.sh
 ```
 
 **Offline:** download one matching file, transfer it to the server and run:
 
-- x86_64: [Mekrov-0.2.20.sh](https://github.com/Mahansimon/mekrov/releases/download/v0.2.20/Mekrov-0.2.20.sh) — `sudo bash Mekrov-0.2.20.sh`
-- ARM64: [Mekrov-0.2.20-arm64.sh](https://github.com/Mahansimon/mekrov/releases/download/v0.2.20/Mekrov-0.2.20-arm64.sh) — `sudo bash Mekrov-0.2.20-arm64.sh`
+- x86_64: [Mekrov-0.2.21.sh](https://github.com/Mahansimon/mekrov/releases/download/v0.2.21/Mekrov-0.2.21.sh) — `sudo bash Mekrov-0.2.21.sh`
+- ARM64: [Mekrov-0.2.21-arm64.sh](https://github.com/Mahansimon/mekrov/releases/download/v0.2.21/Mekrov-0.2.21-arm64.sh) — `sudo bash Mekrov-0.2.21-arm64.sh`
 
 All components are bundled; installation requires no network download on a Linux host with the standard system utilities and systemd. 32-bit ARM is not supported.
 
 To open Mekrov again: `sudo mekrov`.
+
+**0.2.21:** Responsive CLI and actual BackPack v2.2.0 Connection Test measurement routines via the existing independent component. Full 60-echo stability plus sequential staged verified throughput, Gaming 300 echoes, two-sided live table. All prior production Ethernet/ICMP settings and native engine behavior remain unchanged. [Connection Test](docs/CONNECTION-TEST-REVIEW.md).
 
 **0.2.20:** Ethernet startup cold-cache correction;  Connection Test for independent, bounded two-host verification of supported carriers, plus the optional independent Mekrov xDiRvs adapter using the unmodified upstream ICMP engine. Native TCP, Ethernet and all previous defaults remain unchanged. Actual ICMP reachability depends on both hosts and the network; no service-disruption or performance guarantee.
 

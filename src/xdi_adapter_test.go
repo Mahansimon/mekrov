@@ -197,7 +197,7 @@ func TestXDIUpstreamConfigValidation(t *testing.T) {
 func TestXDITemporaryRuntimeBound(t *testing.T) {
 	c := xdiTestConfig(t)
 	u, err := xdiTestUnitText(c)
-	if err != nil || !strings.Contains(u, "RuntimeMaxSec=15min") || !strings.Contains(u, "Restart=no") || strings.Contains(u, "Restart=on-failure") {
+	if err != nil || !strings.Contains(u, "RuntimeMaxSec=30min") || !strings.Contains(u, "Restart=no") || strings.Contains(u, "Restart=on-failure") {
 		t.Fatal("temporary service lacks absolute runtime bound", err)
 	}
 	ordinary, err := xdiUnitText(c)

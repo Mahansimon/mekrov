@@ -61,7 +61,7 @@ func connectionFixture(t *testing.T, host string, ids []string) (connectionPlan,
 	if err != nil {
 		t.Fatal(err)
 	}
-	return connectionPlan{Version: 1, Build: version, ID: id, Host: host, Base: base, Token: master.Token, Cert: master.CertPEM, Noise: master.NoisePublic, Cases: ids}, master
+	return connectionPlan{Version: connectionPlanVersion, Build: version, ID: id, Host: host, Base: base, Token: master.Token, Cert: master.CertPEM, Noise: master.NoisePublic, Cases: ids}, master
 }
 func TestConnectionPlanRoundTrip(t *testing.T) {
 	ids := []string{}

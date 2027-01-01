@@ -297,7 +297,7 @@ func xdiTestUnitText(c XDIConfig) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return strings.Replace(body, "Restart=on-failure\n", "Restart=no\nRuntimeMaxSec=15min\n", 1), nil
+	return strings.Replace(body, "Restart=on-failure\n", "Restart=no\nRuntimeMaxSec=30min\n", 1), nil
 }
 
 type XDIStatus struct {

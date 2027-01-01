@@ -21,7 +21,6 @@ import (
 	"net"
 	"os"
 	"os/exec"
-	"os/signal"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -54,6 +53,8 @@ var connectionCases = []connectionCase{
 	{ID: "xdi-rvs", Protocol: "tcp", XDI: true},
 }
 
+const connectionPlanVersion = 2
+
 type connectionPlan struct {
 	Version      int      `json:"v"`
 	Build        string   `json:"build"`
@@ -65,6 +66,7 @@ type connectionPlan struct {
 	Noise        string   `json:"noise"`
 	Cases        []string `json:"cases"`
 	EthernetPeer string   `json:"ethernetPeer,omitempty"`
+	Gaming       bool     `json:"gaming,omitempty"`
 }
 
 func connectionCaseByID(id string) (connectionCase, int, bool) {
@@ -83,7 +85,7 @@ func connectionPorts(p connectionPlan, c connectionCase) (int, int, int) {
 }
 
 func (p connectionPlan) validate() error {
-	if p.Version != 1 || p.Build != version || !strings.HasPrefix(p.ID, "mkvcheck-") || !safeName.MatchString(p.ID) || len(p.ID) > 22 || !validHost(p.Host) || p.Base < 1024 || p.Base+3*len(connectionCases)-1 > 65535 || len(p.Cases) == 0 || len(p.Cases) > len(connectionCases) {
+	if p.Version != connectionPlanVersion || p.Build != version || !strings.HasPrefix(p.ID, "mkvcheck-") || !safeName.MatchString(p.ID) || len(p.ID) > 22 || !validHost(p.Host) || p.Base < 1024 || p.Base+3*len(connectionCases)-1 > 65535 || len(p.Cases) == 0 || len(p.Cases) > len(connectionCases) {
 		return errors.New("invalid or incompatible Connection Test plan (use the same Mekrov build on both hosts)")
 	}
 	if _, err := pairingSecret(p.Token); err != nil {
@@ -775,290 +777,4 @@ func connectionTestReady(ctx context.Context, p connectionPlan, started map[stri
 	}
 	wg.Wait()
 	return ready
-}
-
-func runConnectionTestServer() (retErr error) {
-	title("CONNECTION TEST", "Iran / listening host · isolated actual network measurement")
-	host, err := promptHost("Public IP or domain of this server", autoHost())
-	if err != nil {
-		return err
-	}
-	base, err := promptInt("Free test port range start", 28000, 1024, 65535-3*len(connectionCases)+1)
-	if err != nil {
-		return err
-	}
-	heading("TEST SELECTION")
-	text("  1  All regular transports (includes installed FRP carriers)", "dim")
-	for i, c := range connectionCases {
-		fmt.Printf("  %d  %s\n", i+2, connectionCaseLabel(c))
-	}
-	selection, err := promptInt("Choose test", 1, 1, len(connectionCases)+1)
-	if err != nil {
-		return err
-	}
-	var ids []string
-	if selection == 1 {
-		for _, c := range connectionCases {
-			if !c.Ethernet && !c.XDI {
-				ids = append(ids, c.ID)
-			}
-		}
-		if net.ParseIP(host).To4() != nil {
-			yes, e := promptBool("Also test experimental Ethernet carrier (requires exact peer IPv4)", false)
-			if e != nil {
-				return e
-			}
-			if yes {
-				ids = append(ids, "mekrov-ethernet")
-			}
-		}
-		if connectionXDIStarter != nil {
-			yes, e := promptBool("Also test xDiRvs (ICMP Echo, separate raw-socket adapter)", false)
-			if e != nil {
-				return e
-			}
-			if yes {
-				ids = append(ids, "xdi-rvs")
-			}
-		}
-	} else {
-		ids = []string{connectionCases[selection-2].ID}
-	}
-	peer := ""
-	for _, id := range ids {
-		if id == "mekrov-ethernet" {
-			peer, err = promptHost("Foreign server IPv4 address", peer)
-			if err != nil {
-				return err
-			}
-		}
-	}
-	idbytes := make([]byte, 4)
-	if _, err = rand.Read(idbytes); err != nil {
-		return err
-	}
-	id := "mkvcheck-" + hex.EncodeToString(idbytes)
-	master, err := newServer(id, host, "reverse", "tcp", "balanced", "mekrov-tcp", base, base+1, base+2)
-	if err != nil {
-		return err
-	}
-	p := connectionPlan{Version: 1, Build: version, ID: id, Host: host, Base: base, Token: master.Token, Cert: master.CertPEM, Noise: master.NoisePublic, Cases: ids, EthernetPeer: peer}
-	if err = p.validate(); err != nil {
-		return err
-	}
-	heading("CONTROL PORTS")
-	for _, id := range ids {
-		c, _, _ := connectionCaseByID(id)
-		ctrl, _, _ := connectionPorts(p, c)
-		if c.XDI {
-			fmt.Printf("  %-22s ICMP Echo (no TCP/UDP control port)\n", connectionCaseLabel(c))
-			continue
-		}
-		proto := "tcp"
-		if isUDPTransport(c.Transport) {
-			proto = "udp"
-		}
-		if c.FRP == "kcp" || c.FRP == "quic" {
-			proto = "tcp + udp"
-		}
-		fmt.Printf("  %-22s %d/%s\n", id, ctrl, proto)
-	}
-	text("  Temporary control listeners only. Test service/backend ports bind to localhost.", "dim")
-	text("  Stream tests use up to 6.6 MiB in each direction per case; test one transport to reduce traffic.", "gold")
-	text("  No existing service, firewall or host network settings are changed. Raw modes require permission.", "dim")
-	text("  xDiRvs uses its own temporary adapter unit. Smart/KCP Auto are policies over tested carriers; extended TUN tests remain separate.", "dim")
-	if !confirm("Run isolated Connection Test") {
-		return nil
-	}
-	sig, cancelSig := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-	defer cancelSig()
-	ctx, cancel := context.WithTimeout(sig, 12*time.Minute)
-	defer cancel()
-	started := map[string]*connectionInstance{}
-	defer func() {
-		var cleanup error
-		for _, inst := range started {
-			cleanup = errors.Join(cleanup, inst.close())
-		}
-		if cleanup != nil {
-			text("  Temporary listener cleanup incomplete; check the reported instance.", "gold")
-			retErr = errors.Join(retErr, cleanup)
-		} else {
-			text("  Temporary test listeners removed.", "green")
-		}
-	}()
-	var active []string
-	failures := 0
-	for _, id := range ids {
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		c, _, _ := connectionCaseByID(id)
-		inst, err := startConnectionInstance(ctx, p, c, "server", master.KeyPEM, master.NoisePrivate)
-		if err != nil {
-			fmt.Printf("  %-22s FAIL START: %s\n", id, safeLog(err.Error()))
-			failures++
-			continue
-		}
-		started[id] = inst
-		active = append(active, id)
-	}
-	if len(active) == 0 {
-		return errors.New("no test transport could start")
-	}
-	p.Cases = active
-	link, err := encodeConnectionPlan(p)
-	if err != nil {
-		return err
-	}
-	fmt.Println("\nCopy this private link ONE time into Connection Test on the foreign server.\n" + link)
-	text("  Waiting up to 3 minutes for a verified test backend on the other host...", "gold")
-	waitCtx, waitCancel := context.WithTimeout(ctx, 3*time.Minute)
-	for waitCtx.Err() == nil {
-		if connectionTestReady(waitCtx, p, started) {
-			break
-		}
-		select {
-		case <-waitCtx.Done():
-		case <-time.After(2 * time.Second):
-		}
-	}
-	firstReady := waitCtx.Err() == nil
-	waitCancel()
-	if firstReady {
-		select {
-		case <-ctx.Done():
-		case <-time.After(8 * time.Second):
-		}
-	}
-	heading("ACTUAL CONNECTION RESULTS")
-	text("  RTT = median authenticated application probe (includes stream setup).", "dim")
-	text("  UP = Iran → foreign; DOWN = foreign → Iran. Rates are verified application payload, not line capacity.", "dim")
-	text("  UDP rates use a small parallel datagram burst; not directly comparable with stream goodput.", "dim")
-	var reachable []connectionCase
-	for _, id := range active {
-		if ctx.Err() != nil {
-			fmt.Printf("  %-22s NOT TESTED (test deadline or cancellation)\n", id)
-			failures++
-			continue
-		}
-		c, _, _ := connectionCaseByID(id)
-		inst := started[id]
-		if err := inst.failure(); err != nil {
-			fmt.Printf("  %-22s FAIL: %s\n", id, safeLog(err.Error()))
-			failures++
-			continue
-		}
-		_, pub, _ := connectionPorts(p, c)
-		routeCtx, routeCancel := context.WithTimeout(ctx, 35*time.Second)
-		result := measureConnection(routeCtx, c.Protocol, addrFor("127.0.0.1", pub), connectionKey(p, c, "payload"))
-		routeCancel()
-		printConnectionMeasure(c, result)
-		if result.Received > 0 {
-			reachable = append(reachable, c)
-		}
-		if result.Received != result.Attempts || !result.UploadOK || !result.DownloadOK {
-			failures++
-		}
-	}
-	heading("SUMMARY")
-	fmt.Printf("  %d/%d selected transports verified completely. %d failed, partial or not tested.\n", len(ids)-failures, len(ids), failures)
-	finishAcknowledged := false
-	for _, c := range reachable {
-		_, pub, _ := connectionPorts(p, c)
-		if _, err := boundedConnectionTransfer(ctx, c.Protocol, addrFor("127.0.0.1", pub), connectionKey(p, c, "payload"), connectionFinish, 0, time.Second); err == nil {
-			finishAcknowledged = true
-			break
-		}
-	}
-	if finishAcknowledged {
-		text("  Foreign accepted the cleanup request.", "green")
-	} else {
-		text("  Foreign cleanup not acknowledged. Stop the foreign test with Ctrl+C (automatic deadline also applies).", "gold")
-	}
-	text("  No result is a guarantee of future uptime.", "dim")
-	return nil
-}
-
-func runConnectionTestClient() (retErr error) {
-	title("CONNECTION TEST", "Foreign / connecting host · private test link")
-	link, err := readPairLink("Paste Connection Test link")
-	if err != nil {
-		return err
-	}
-	p, err := decodeConnectionPlan(link)
-	if err != nil {
-		return err
-	}
-	fmt.Printf("  Peer %s · %d selected transports · no permanent config changes\n", p.Host, len(p.Cases))
-	if !confirm("Run temporary Connection Test client") {
-		return nil
-	}
-	sig, cancelSig := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-	defer cancelSig()
-	ctx, cancel := context.WithTimeout(sig, 14*time.Minute)
-	defer cancel()
-	started := []*connectionInstance{}
-	backends := []*connectionBackend{}
-	defer func() {
-		var cleanup error
-		for _, inst := range started {
-			cleanup = errors.Join(cleanup, inst.close())
-		}
-		for _, b := range backends {
-			b.close()
-		}
-		if cleanup != nil {
-			text("  Temporary instance cleanup incomplete; check the reported instance.", "gold")
-			retErr = errors.Join(retErr, cleanup)
-		} else {
-			text("  Temporary test instances removed.", "green")
-		}
-	}()
-	for _, id := range p.Cases {
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		c, _, _ := connectionCaseByID(id)
-		_, _, target := connectionPorts(p, c)
-		backend, err := startConnectionBackend(c.Protocol, target, connectionKey(p, c, "payload"))
-		if err != nil {
-			fmt.Printf("  %-22s FAIL BACKEND: %s\n", id, safeLog(err.Error()))
-			continue
-		}
-		inst, err := startConnectionInstance(ctx, p, c, "client", "", "")
-		if err != nil {
-			backend.close()
-			fmt.Printf("  %-22s FAIL START: %s\n", id, safeLog(err.Error()))
-			continue
-		}
-		backends = append(backends, backend)
-		started = append(started, inst)
-		fmt.Printf("  %-22s started (await verified server test)\n", id)
-	}
-	if len(started) == 0 {
-		return errors.New("no Connection Test client instance started")
-	}
-	text("  Leave this terminal open until Iran finishes. Ctrl+C stops the test (automatic cleanup within 14 minutes).", "gold")
-	done := make(chan struct{})
-	var once sync.Once
-	for _, b := range backends {
-		go func() {
-			select {
-			case <-b.finished:
-				once.Do(func() { close(done) })
-			case <-ctx.Done():
-			}
-		}()
-	}
-	select {
-	case <-done:
-		// Allow the authenticated finish acknowledgement to traverse the carrier before closing it.
-		select {
-		case <-time.After(time.Second):
-		case <-ctx.Done():
-		}
-	case <-ctx.Done():
-	}
-	return nil
 }

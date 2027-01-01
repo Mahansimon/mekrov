@@ -26,11 +26,11 @@ MEKROV_SOAK_SECONDS=60 MEKROV_SOAK_SESSIONS=100 go test -run TestMekrovSoak -v -
 ## Offline distribution
 
 From the repository root, prepare `payload/` with the compiled Mekrov binary,
-the official FRP v0.72.1 Linux binaries of the matching architecture, and the independent unmodified xDiRvs engine, README, test report, build
+the official FRP v0.72.1 Linux binaries of the matching architecture, and the independent xDiRvs / measurement component, README, test report, build
 manifest and third-party licenses. Use `python3 scripts/pack.py --arch amd64` or `python3 scripts/pack.py --arch arm64` with that architecture's payload. The packer rejects mixed ELF architectures. The
 installer verifies its archive and component hashes during extraction.
 
-For the optional xDiRvs adapter, bundle the upstream Linux executable as
+For the xDiRvs adapter and Connection Test, bundle the patched upstream Linux executable as
 `payload/mekrov-xdirvs` (matching architecture). Include its full AGPL-3.0
 LICENSE, NOTICE, trademark policy and third-party notices, and a
 `payload/XDIRVS-SOURCE.txt` pointing to the exact corresponding-source
@@ -42,8 +42,8 @@ AGPL implementation code into Mekrov.
 Based on BackPack by Amin Mohammadi (AminMGMT)
 https://github.com/AminMGMT/BackPack
 
-The independent binary is built unmodified from upstream v2.2.0 commit
-`01256adbb7d218b1de40f5e3cca0905a45aaeacb`. Installers verify the
+The independent binary is built from upstream v2.2.0 commit
+`01256adbb7d218b1de40f5e3cca0905a45aaeacb` plus the exact `scripts/backpack-mekrov-measure.patch`. The raw ICMP implementation is unchanged; the patch exposes the upstream measurement algorithms via a separate authenticated test subcommand. Include the patched source and all required dependencies in the corresponding-source archive. Installers verify the
 additional binary; prior Mekrov generations without it remain valid.
 
 ## Compatibility and operational limits
