@@ -92,8 +92,8 @@ func checkFixtureRows() []connectionBoardRow {
 func TestCheckBoardEverySelectedRowOnNormalMobile(t *testing.T) {
 	r := connectionBoardReport{Rows: checkFixtureRows(), Stage: "Checking stability"}
 	for _, w := range []int{24, 32, 40, 48, 64, 80} {
-		lines := checkLiveFrame(r, w, 24, false, false, 0)
-		if len(lines) >= 24 {
+		lines := checkLiveFrame(r, w, len(r.Rows)+6, false, false, 0)
+		if len(lines) >= len(r.Rows)+6 {
 			t.Fatalf("width %d overflow vertical: %d", w, len(lines))
 		}
 		s := strings.Join(lines, "\n")
@@ -262,12 +262,12 @@ func TestCheckBoardReportedVerdict(t *testing.T) {
 		lines := checkVerdictLines(checkReportedVerdictFixture(), w, false, false)
 		s := strings.Join(lines, "\n")
 		normalized := strings.Join(strings.Fields(s), " ")
-		for _, x := range []string{"STEADY (1)", "UNSTABLE (1)", "DOWN (12)", "NOT RUN (1)", "Ethernet", "114", "60/60", "1.5", "0.5", "2/60", "Logical ID 28042", "Peak-only; avg unavailable", "Speed varied; repeat to confirm"} {
+		for _, x := range []string{"STEADY (1)", "UNSTABLE (1)", fmt.Sprintf("DOWN (%d)", len(connectionCases)-3), "NOT RUN (1)", "Ethernet", "114", "60/60", "1.5", "0.5", "2/60", "Logical ID 28042", "Peak-only; avg unavailable", "Speed varied; repeat to confirm"} {
 			if !strings.Contains(normalized, x) {
 				t.Errorf("width %d missing %q in %s", w, x, s)
 			}
 		}
-		if len(lines) > 36 || strings.Count(s, "no authenticated reply") > 0 {
+		if len(lines) > len(connectionCases)+25 || strings.Count(s, "no authenticated reply") > 0 {
 			t.Errorf("clutter: %d lines\n%s", len(lines), s)
 		}
 		for _, line := range lines {

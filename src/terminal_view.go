@@ -10,12 +10,24 @@ import (
 
 // Keep a bounded, read-only snapshot on the home screen. A slow or unreachable
 // managed daemon must never block the menu for the full interactive API timeout.
+// Keep up to three instances of EACH engine type visible so that one engine
+// cannot crowd every other engine out. The configured counts remain complete.
 const homeTunnelLimit = 3
+
+type homeKind uint8
+
+const (
+	homeCore homeKind = iota
+	homeFRP
+	homeXDI
+)
 
 type homeTunnel struct {
 	name      string
+	kind      homeKind
 	stats     Stats
 	available bool
+	view      connectionView
 }
 
 type homeSection struct {
@@ -33,22 +45,68 @@ var homeSections = []homeSection{
 	{"TUNNELS", []homeAction{{1, "Create Server"}, {2, "Create Client"}, {3, "Manage Tunnels"}}},
 	{"NETWORK", []homeAction{{4, "Smart Tunneling"}, {5, "Gaming Mode"}, {6, "Benchmark"}, {7, "TUN Network"}, {8, "FRP Port Forwarding"}}},
 	{"SYSTEM", []homeAction{{9, "Doctor & Settings"}, {10, "Live Analytics"}, {11, "Backup & Restore"}, {12, "Update Mekrov"}}},
-	{"TEST & ICMP", []homeAction{{13, "Connection Test"}, {14, "Mekrov xDiRvs"}}},
+	{"TEST & ICMP", []homeAction{{13, "Connection Test"}, {14, "Mekrov xDiRvs"}, {15, "Check Port"}}},
 }
 
-func homeSnapshot(ns []string) []homeTunnel {
-	if len(ns) > homeTunnelLimit {
-		ns = ns[:homeTunnelLimit]
+// xDiRvs reports its own authenticated control channel. A live process or a
+// missing status socket is not evidence that a peer is connected. Keep this
+// read-only, using the same bounded service properties and query as the
+// independent engine's management menu.
+func homeXDIView(props map[string]string, status func() (XDIStatus, error)) connectionView {
+	switch props["ActiveState"] {
+	case "inactive", "failed", "deactivating":
+		return connectionView{state: stateDisconnected}
+	case "activating", "reloading":
+		return connectionView{state: stateWaiting}
+	case "active":
+		s, err := status()
+		if err != nil {
+			return connectionView{state: stateUnknown}
+		}
+		if s.Connected {
+			return connectionView{state: stateConnected}
+		}
+		// The engine has no reliable "ever connected" flag. Do not claim
+		// a disconnect event when it only reports no current peer.
+		return connectionView{state: "No peer"}
+	default:
+		return connectionView{state: stateUnknown}
 	}
-	result := make([]homeTunnel, len(ns))
+}
+
+func homeSnapshot(ns, fs, xs []string) []homeTunnel {
+	return homeSnapshotReaders(ns, fs, xs, quickStatus,
+		func(n string) connectionView { return getConnectionView(n, true) },
+		func(n string) connectionView {
+			return homeXDIView(serviceProperties(xdiUnit(n)), func() (XDIStatus, error) { return xdiStatus(n) })
+		})
+}
+
+// Existing quick readers are bounded (management sockets and systemd/journal
+// commands). Sample independent families concurrently, without mutating state.
+func homeSnapshotReaders(ns, fs, xs []string, core func(string) (Stats, error), frp, xdi func(string) connectionView) []homeTunnel {
+	var result []homeTunnel
+	for kind, names := range [][]string{ns, fs, xs} {
+		for _, n := range names[:min(len(names), homeTunnelLimit)] {
+			result = append(result, homeTunnel{name: n, kind: homeKind(kind)})
+		}
+	}
 	var wg sync.WaitGroup
-	for i, n := range ns {
+	for i := range result {
 		wg.Add(1)
-		go func(i int, n string) {
+		go func(i int) {
 			defer wg.Done()
-			s, err := quickStatus(n)
-			result[i] = homeTunnel{name: n, stats: s, available: err == nil}
-		}(i, n)
+			t := &result[i]
+			switch t.kind {
+			case homeCore:
+				s, err := core(t.name)
+				t.stats, t.available = s, err == nil
+			case homeFRP:
+				t.view = frp(t.name)
+			case homeXDI:
+				t.view = xdi(t.name)
+			}
+		}(i)
 	}
 	wg.Wait()
 	return result
@@ -211,20 +269,28 @@ func homeMenuLines(width int) []homeLine {
 
 func homeStatusLine(t homeTunnel, width int) {
 	state, col, icon := "Unavailable", "dim", "○"
-	if t.available {
+	if t.kind == homeCore && t.available {
 		state = nativeConnectionView(t.stats).state
-		switch state {
-		case stateConnected:
-			col, icon = "green", "●"
-		case stateDisconnected:
-			col, icon = "red", "●"
-		default:
-			col, icon = "gold", "◌"
+	} else if t.kind != homeCore && t.view.state != "" && t.view.state != stateUnknown {
+		state = t.view.state
+		// Journal evidence proves registration, not application reachability.
+		if t.kind == homeFRP && state == stateConnected {
+			state = "Registered"
 		}
+	}
+	switch state {
+	case stateConnected, "Registered":
+		col, icon = "green", "●"
+	case stateDisconnected:
+		col, icon = "red", "●"
+	case "Unavailable", stateUnknown:
+		col, icon = "dim", "○"
+	default:
+		col, icon = "gold", "◌"
 	}
 	space := max(1, width-6-runeLen(state))
 	fmt.Println("  " + color(icon+" ", col, true) + color(fitLabel(t.name, space), "white", true) + "  " + color(state, col, false))
-	if t.available && t.stats.StreamLimit > 0 {
+	if t.kind == homeCore && t.available && t.stats.StreamLimit > 0 {
 		s := t.stats
 		caption := fmt.Sprintf("%d/%d slots", s.StreamSlotsUsed, s.StreamLimit)
 		barWidth := min(16, width-6-runeLen(caption))
@@ -248,20 +314,40 @@ func homeCaption(s string, width int, accent string) {
 	}
 }
 
-func drawHomeWidth(totalNative, totalFRP int, ts []homeTunnel, width int) {
+func drawHomeWidth(totalNative, totalFRP, totalXDI int, ts []homeTunnel, width int) {
 	homeBanner(width)
-	// The counters describe only the engines the existing caller supplies.
-	// In particular, do not imply that no independent ICMP tunnel exists.
-	homeCaption(fmt.Sprintf("%d core  ·  %d FRP configured", totalNative, totalFRP), width, "white")
-	if totalNative == 0 {
-		homeCaption("○ No core tunnel configured", width, "dim")
-	} else {
+	homeCaption(fmt.Sprintf("%d core · %d FRP · %d xDiRvs configured", totalNative, totalFRP, totalXDI), width, "white")
+	if totalNative+totalFRP+totalXDI == 0 {
+		homeCaption("○ No tunnel configured", width, "dim")
+	}
+	for kind, family := range []struct {
+		title, manage string
+		total         int
+	}{
+		{"CORE", "Manage Tunnels", totalNative},
+		{"FRP", "Manage FRP", totalFRP},
+		{"xDiRvs", "Manage xDiRvs", totalXDI},
+	} {
+		if family.total == 0 {
+			continue
+		}
+		homeCaption("▸ "+family.title, width, "ice")
+		shown := 0
 		for _, t := range ts {
-			homeStatusLine(t, width)
+			if t.kind == homeKind(kind) {
+				homeStatusLine(t, width)
+				shown++
+			}
 		}
-		if totalNative > len(ts) {
-			homeCaption(fmt.Sprintf("+%d more in Manage Tunnels", totalNative-len(ts)), width, "dim")
+		if family.total > shown {
+			homeCaption(fmt.Sprintf("+%d more in %s", family.total-shown, family.manage), width, "dim")
 		}
+	}
+	if totalFRP > 0 {
+		homeCaption("FRP: registered proxy, not a traffic test.", width, "dim")
+	}
+	if totalXDI > 0 {
+		homeCaption("xDiRvs: peer control state, not traffic.", width, "dim")
 	}
 	fmt.Println()
 	for _, line := range homeMenuLines(width) {
@@ -270,6 +356,6 @@ func drawHomeWidth(totalNative, totalFRP int, ts []homeTunnel, width int) {
 	fmt.Println("  " + color(strings.Repeat("─", width-2), "rule", false))
 }
 
-func drawHome(totalNative, totalFRP int, ts []homeTunnel) {
-	drawHomeWidth(totalNative, totalFRP, ts, columns())
+func drawHome(totalNative, totalFRP, totalXDI int, ts []homeTunnel) {
+	drawHomeWidth(totalNative, totalFRP, totalXDI, ts, columns())
 }

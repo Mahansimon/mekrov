@@ -223,7 +223,11 @@ func api(name, action string, out any) error {
 		return e
 	}
 	defer c.Close()
-	c.SetDeadline(time.Now().Add(20 * time.Second))
+	timeout := 20 * time.Second
+	if action == "benchmark" {
+		timeout = benchmarkAPITimeout
+	}
+	c.SetDeadline(time.Now().Add(timeout))
 	if e = json.NewEncoder(c).Encode(map[string]string{"action": action}); e != nil {
 		return e
 	}
@@ -1034,10 +1038,27 @@ func manage() error {
 	if e != nil {
 		return e
 	}
+	return manageSelected(n, "")
+}
+
+// The TUN submenu reuses the native status, journal, and lifecycle actions
+// without presenting other types of tunnel for selection.
+func manageSelected(n, requiredMode string) error {
+	if !safeName.MatchString(n) {
+		return errors.New("invalid tunnel name")
+	}
 	for {
-		title("MANAGE", n)
+		c, configErr := loadConfig(confPath(n))
+		if requiredMode != "" && (configErr != nil || c.Name != n || c.Mode != requiredMode) {
+			return errors.New("selected instance is no longer a configured TUN tunnel")
+		}
+		if requiredMode == "tun" {
+			title("MANAGE TUN", n)
+		} else {
+			title("MANAGE", n)
+		}
 		showConnectionState(n, false)
-		if c, e := loadConfig(confPath(n)); e == nil {
+		if configErr == nil {
 			showOverlay(c)
 		}
 		heading("ACTIONS")
@@ -1055,6 +1076,13 @@ func manage() error {
 		v, e := choose("Select", "0", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10")
 		if e != nil {
 			return e
+		}
+		if requiredMode == "tun" && v != "0" {
+			// Recheck after the prompt: do not act on an instance that changed
+			// type or disappeared while the submenu was open.
+			if _, er := selectedTUNConfig(n); er != nil {
+				return er
+			}
 		}
 		switch v {
 		case "0":
@@ -1083,6 +1111,16 @@ func manage() error {
 			doctor(n)
 			pause()
 		case "7":
+			if requiredMode == "tun" || (configErr == nil && c.Mode == "tun") {
+				var deleted bool
+				deleted, e = confirmDeleteTUN(n, deleteSelectedTUN)
+				if e == nil && deleted {
+					text("  Selected TUN deleted. Backup retained; other tunnels unchanged.", "green")
+					pause()
+					return nil
+				}
+				break
+			}
 			if confirm("Delete this tunnel only (backup retained)") {
 				if _, er := backupConfig(n); er != nil {
 					return er
@@ -1198,9 +1236,9 @@ func doctor(n string, interactive ...bool) {
 func menu() {
 	for {
 		redraw()
-		ns := names()
-		drawHome(len(ns), len(frpNames()), homeSnapshot(ns))
-		v, e := choose("Select [0–14]", "0", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14")
+		ns, fs, xs := names(), frpNames(), xdiNames()
+		drawHome(len(ns), len(fs), len(xs), homeSnapshot(ns, fs, xs))
+		v, e := choose("Select [0–15]", "0", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15")
 		if e != nil || v == "0" {
 			return
 		}
@@ -1242,24 +1280,13 @@ func menu() {
 			var n string
 			n, e = selectTunnel()
 			if e == nil {
+				title("BENCHMARK", n)
+				text("  Measuring peer throughput (up to 50s)…", "dim")
 				var b BenchResult
 				e = api(n, "benchmark", &b)
 				if e == nil {
 					title("BENCHMARK", n)
-					if b.Error != "" {
-						text(b.Error, "gold")
-					} else {
-						heading("THROUGHPUT · MEASURED")
-						fmt.Println(color(fmt.Sprintf("  ↓ %.1f Mbps", b.DownloadMbps), "ice", true))
-						max := math.Max(1, math.Max(b.UploadMbps, b.DownloadMbps))
-						barWidth := min(30, columns()-2)
-						dn := int(float64(barWidth) * b.DownloadMbps / max)
-						up := int(float64(barWidth) * b.UploadMbps / max)
-						fmt.Println("  " + color(strings.Repeat("━", dn), "blue", true) + color(strings.Repeat("━", barWidth-dn), "rule", false))
-						fmt.Println(color(fmt.Sprintf("  ↑ %.1f Mbps", b.UploadMbps), "gold", true))
-						fmt.Println("  " + color(strings.Repeat("━", up), "gold", true) + color(strings.Repeat("━", barWidth-up), "rule", false))
-						fmt.Printf("  RTT %.1f ms · %s\n", b.RTT, transLabel(b.Transport))
-					}
+					showMeasuredBenchmark(b)
 					pause()
 				}
 			}
@@ -1284,6 +1311,8 @@ func menu() {
 			e = connectionTestMenu()
 		case "14":
 			e = backpackAdapterMenu()
+		case "15":
+			e = checkPortMenu()
 		}
 		if e != nil {
 			text("  "+e.Error(), "red")
@@ -1291,14 +1320,21 @@ func menu() {
 		}
 	}
 }
-func privateMenu() error {
+func privateMenu() error { return privateMenuWithManage(manageTUN) }
+
+func privateMenuWithManage(openManage func() error) error {
 	title("PRIVATE NETWORK", "TUN + port forwarding · one-link pairing")
 	opt(1, "↗", "Create TUN Server", "Private IPv4/IPv6 with port forwarding")
 	opt(2, "↙", "Create TUN Client", "Paste server pairing link")
+	opt(3, "◇", "Manage TUN", "Status, logs, lifecycle and delete selected")
 	opt(0, "×", "Back", "")
-	v, e := choose("Select", "0", "0", "1", "2")
+	v, e := choose("Select", "0", "0", "1", "2", "3")
 	if e != nil || v == "0" {
 		return e
+	}
+	// A tunnel must remain manageable even after /dev/net/tun disappears.
+	if v == "3" {
+		return openManage()
 	}
 	if _, e = os.Stat("/dev/net/tun"); e != nil {
 		return errors.New("Linux /dev/net/tun is unavailable; no changes made")

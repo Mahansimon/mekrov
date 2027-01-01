@@ -2,7 +2,8 @@ package main
 
 import (
 	"context"
-	"encoding/json"
+	"crypto/sha256"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -33,6 +34,7 @@ func TestCheckActualReferenceEngine(t *testing.T) {
 			defer stop()
 			ready := make(chan bool, 1)
 			report := make(chan connectionBoardReport, 1)
+			assembler := &checkReportAssembler{}
 			finished := make(chan bool, 1)
 			done := make(chan error, 1)
 			go func() {
@@ -41,8 +43,7 @@ func TestCheckActualReferenceEngine(t *testing.T) {
 					case "ready":
 						ready <- true
 					case "report":
-						var r connectionBoardReport
-						if json.Unmarshal(v.Report, &r) == nil {
+						if r, ok := assembler.add(v.Report); ok {
 							report <- r
 						}
 					case "finished":
@@ -90,12 +91,20 @@ func TestCheckActualReferenceEngine(t *testing.T) {
 				t.Fatalf("%+v / events %d", r, events)
 			}
 			bp := connectionBoardReport{Rows: []connectionBoardRow{r}, Stage: "Final result", Final: true, Sequence: 2}
+			if c.Protocol == "udp" {
+				for _, other := range connectionCases {
+					if other.ID != id {
+						d := sha256.Sum256([]byte(other.ID))
+						bp.Rows = append(bp.Rows, connectionBoardRow{ID: other.ID, Status: "skipped", Detail: fmt.Sprintf("%x", d)})
+					}
+				}
+			}
 			if !checkNotifyRemote(ctx, p, bp, false) {
 				t.Fatal("result report not acknowledged")
 			}
 			select {
 			case got := <-report:
-				if len(got.Rows) != 1 || got.Rows[0].OK != 300 {
+				if len(got.Rows) != len(bp.Rows) || got.Rows[0].OK != 300 || got.Sequence != bp.Sequence {
 					t.Fatal(got)
 				}
 			case <-time.After(3 * time.Second):
@@ -186,6 +195,14 @@ func TestConnectionMenuInteractiveHarness(t *testing.T) {
 		t.Fatal("helper required")
 	}
 	checkHelperBinary = bin
+	if dir := os.Getenv("MEKROV_FRP_TEST_DIR"); dir != "" {
+		connectionFRPBinaryPath = func(role string) string {
+			if role == "server" {
+				return filepath.Join(dir, "frps")
+			}
+			return filepath.Join(dir, "frpc")
+		}
+	}
 	if err := connectionTestMenu(); err != nil {
 		t.Fatal(err)
 	}

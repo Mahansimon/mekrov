@@ -17,6 +17,7 @@ import (
 // are distinct from a measured failure. Missing rates are shown as dashes.
 type connectionBoardRow struct {
 	ID             string  `json:"id"`
+	TestedPort     string  `json:"tested_port,omitempty"`
 	Status         string  `json:"status"`
 	Phase          string  `json:"phase,omitempty"`
 	Tried          int     `json:"tried,omitempty"`
@@ -43,11 +44,41 @@ type connectionBoardReport struct {
 }
 
 func checkRowName(id string) string {
-	names := map[string]string{"mekrov-tcp": "Mekrov TCP", "mekrov-ethernet": "Ethernet", "tcp-tls": "TCP/TLS", "wss": "WSS", "h2": "HTTP/2", "h3": "HTTP/3", "quic": "QUIC", "quic-datagram": "QUIC UDP", "dtls": "DTLS UDP", "kcp": "KCP+FEC", "kcp-lite": "KCP Lite", "frp-tcp": "FRP TCP", "frp-quic": "FRP QUIC", "frp-kcp": "FRP KCP", "xdi-rvs": "Mekrov xDiRvs"}
-	if v, ok := names[id]; ok {
+	c, _, ok := connectionCaseByID(id)
+	if !ok {
+		return id
+	}
+	name := checkCarrierName(c)
+	return name + " / " + strings.ToUpper(c.Protocol)
+}
+func checkTestedPort(p connectionPlan, c connectionCase) string {
+	if c.XDI {
+		return fmt.Sprintf("ICMP ID %d", connectionXDILogicalID(p, c))
+	}
+	ctrl, pub, _ := connectionPorts(p, c)
+	carrier := "TCP"
+	if c.Ethernet {
+		carrier = "Ethernet"
+	} else if c.FRP == "quic" || c.FRP == "kcp" || isUDPTransport(c.Transport) {
+		carrier = "UDP"
+	}
+	return fmt.Sprintf("%s control %d; loopback %s %d", carrier, ctrl, strings.ToUpper(c.Protocol), pub)
+}
+func checkCarrierName(c connectionCase) string {
+	if c.XDI {
+		return "xDiRvs"
+	}
+	if c.Ethernet {
+		return "Ethernet"
+	}
+	if c.FRP != "" {
+		return "FRP " + strings.ToUpper(c.FRP)
+	}
+	names := map[string]string{"mekrov-tcp": "Mekrov TCP", "tcp-tls": "TCP/TLS", "wss": "WSS", "h2": "HTTP/2", "h3": "HTTP/3", "quic": "QUIC", "quic-datagram": "QUIC Dgram", "dtls": "DTLS", "kcp": "KCP+FEC", "kcp-lite": "KCP Lite"}
+	if v, ok := names[c.Transport]; ok {
 		return v
 	}
-	return id
+	return c.ID
 }
 
 // This Mekrov-owned presentation follows the visual organization documented
@@ -162,7 +193,11 @@ func checkStatus(r connectionBoardRow, width int) string {
 	var full, short string
 	switch r.Status {
 	case "ok":
-		full, short = "OK", "OK"
+		if checkUDP(r) {
+			full, short = "ECHO OK", "ECHO"
+		} else {
+			full, short = "OK", "OK"
+		}
 	case "down":
 		full, short = "DOWN", "DOWN"
 	case "unstable":
@@ -226,23 +261,26 @@ func checkCompactName(id string, width int) string {
 	if runeLen(name) <= width {
 		return name
 	}
-	switch id {
-	case "mekrov-tcp":
-		name = "Mek TCP"
-	case "mekrov-ethernet":
-		name = "Ethernet"
-	case "xdi-rvs":
-		name = "xDiRvs"
-	case "quic-datagram":
-		name = "QUIC UDP"
-	case "dtls":
-		name = "DTLS UDP"
-	case "frp-quic":
-		name = "FRP QUIC"
-	case "kcp-lite":
-		name = "KCP Lite"
+	c, _, ok := connectionCaseByID(id)
+	if !ok {
+		return fitLabel(name, width)
 	}
-	return fitLabel(name, width)
+	proto := strings.ToUpper(c.Protocol)
+	full := checkCarrierName(c) + " " + proto
+	if runeLen(full) <= width {
+		return full
+	}
+	short := map[string]string{"mekrov-tcp": "MKV", "tcp-tls": "TLS", "wss": "WSS", "h2": "H2", "h3": "H3", "quic": "Q", "quic-datagram": "QD", "dtls": "DTLS", "kcp": "KF", "kcp-lite": "KL"}[c.Transport]
+	if c.Ethernet {
+		short = "ETH"
+	}
+	if c.XDI {
+		short = "XDI"
+	}
+	if c.FRP != "" {
+		short = map[string]string{"tcp": "FT", "quic": "FQ", "kcp": "FK"}[c.FRP]
+	}
+	return fitLabel(short+" "+proto, width)
 }
 
 func checkUDP(r connectionBoardRow) bool {
@@ -388,7 +426,7 @@ func checkNoSpeedReason(r connectionBoardRow, gaming bool) string {
 		return "Not run"
 	}
 	if checkUDP(r) {
-		return "UDP: no bulk speed test"
+		return "UDP: echo stability only; no bulk speed test"
 	}
 	pd, pu, _, _ := checkRates(r)
 	if pd > 0 && pu > 0 {
@@ -527,7 +565,7 @@ func checkVerdictLines(rows []connectionBoardRow, width int, gaming, colored boo
 			}
 		}
 	}
-	lines = append(lines, t("★ RECOMMENDED", "ice", true), rule)
+	lines = append(lines, t(fitLabel("★ RECOMMENDED · TEST PATH", width-1), "ice", true), rule)
 	var chosen *connectionBoardRow
 	peakOnly := false
 	for _, r := range groups[0] {
@@ -563,6 +601,9 @@ func checkVerdictLines(rows []connectionBoardRow, width int, gaming, colored boo
 		pd, pu, ad, au := checkRates(r)
 		lines = append(lines, t("  "+checkRowName(r.ID), "green", true))
 		details := []string{fmt.Sprintf("Ping %s ms · %s replies", checkPing(r, 6), checkEchoes(r))}
+		if r.TestedPort != "" {
+			details = append(details, r.TestedPort)
+		}
 		if gaming {
 			details = append(details, fmt.Sprintf("Jitter %s · Loss %s%%", checkNum(r.Jitter, 7, 0, true), checkNum(r.Loss, 7, 1, true)))
 		} else {
@@ -584,6 +625,31 @@ func checkVerdictLines(rows []connectionBoardRow, width int, gaming, colored boo
 		}
 	}
 
+	// UDP has no comparable bulk-speed sample. Keep its tested recommendation
+	// separate from TCP and explicitly describe the evidence.
+	if !gaming {
+		var udpBest *connectionBoardRow
+		for _, r := range groups[0] {
+			if checkUDP(r) && r.OK == r.Total && r.OK > 0 && !math.IsInf(checkLatencyScore(r), 0) {
+				if udpBest == nil || checkLatencyScore(r) < checkLatencyScore(*udpBest) {
+					pick := r
+					udpBest = &pick
+				}
+			}
+		}
+		if udpBest != nil {
+			found = true
+			lines = append(lines, t(fitLabel("★ UDP · BEST ECHO PATH", width-1), "ice", true))
+			for _, l := range checkWrapNote(checkRowName(udpBest.ID)+" · "+checkEchoes(*udpBest)+" echoes · "+checkPing(*udpBest, 6)+" ms · no bulk speed", width-3) {
+				lines = append(lines, "  "+l)
+			}
+			if udpBest.TestedPort != "" {
+				for _, l := range checkWrapNote(udpBest.TestedPort, width-3) {
+					lines = append(lines, "  "+l)
+				}
+			}
+		}
+	}
 	if !found {
 		for _, l := range checkWrapNote("No verified candidate for this test mode.", width-3) {
 			lines = append(lines, "  "+l)
@@ -594,7 +660,7 @@ func checkVerdictLines(rows []connectionBoardRow, width int, gaming, colored boo
 	if !gaming {
 		units = "Ping: ms · speed: Mbps · — not measured"
 	}
-	for _, l := range checkWrapNote(units, width-1) {
+	for _, l := range checkWrapNote(units+" · UDP ECHO OK verifies replies only; public ingress and real backend not tested", width-1) {
 		lines = append(lines, t(l, "dim", false))
 	}
 	return lines

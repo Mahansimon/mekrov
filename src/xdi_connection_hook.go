@@ -19,8 +19,13 @@ var connectionCurrentXDIPID = xdiCurrentPID
 // identifier independently of the test TCP port range and transmit the same
 // value to both hosts in the pairing plan. installXDI still checks for a
 // concurrent collision under its manager lock and never replaces an instance.
-func pickXDITestLogicalID() (int, error) {
+func pickXDITestLogicalID(extra ...int) (int, error) {
 	occupied := make(map[int]bool)
+	for _, id := range extra {
+		if id != 0 {
+			occupied[id] = true
+		}
+	}
 	for _, name := range xdiNames() {
 		c, err := loadXDI(name)
 		if err != nil {
@@ -57,11 +62,11 @@ func startXDIConnectionCase(ctx context.Context, p connectionPlan, c connectionC
 		return nil, nil, e
 	}
 	ctrl, pub, target := connectionPorts(p, c)
-	if p.XDILogicalID != 0 {
-		if p.XDILogicalID < xdiTestLogicalIDMin || p.XDILogicalID > 65535 {
+	if id := connectionXDILogicalID(p, c); id != 0 {
+		if id < xdiTestLogicalIDMin || id > 65535 {
 			return nil, nil, errors.New("invalid xDiRvs Connection Test logical ID")
 		}
-		ctrl = p.XDILogicalID
+		ctrl = id
 	}
 	name := p.ID + "-" + c.ID
 	host := p.Host
@@ -75,7 +80,7 @@ func startXDIConnectionCase(ctx context.Context, p connectionPlan, c connectionC
 	if role == "server" {
 		conf.PublishHost = "127.0.0.1"
 	} // isolated echo probe, never public
-	if c.ID != "xdi-rvs" || c.Protocol != "tcp" {
+	if !c.XDI || (c.Protocol != "tcp" && c.Protocol != "udp") {
 		return nil, nil, errors.New("unsupported xDiRvs Connection Test case")
 	}
 	if e := connectionInstallXDI(conf, true); e != nil {

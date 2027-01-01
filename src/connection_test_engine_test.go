@@ -24,7 +24,7 @@ func connectionTestBase(t *testing.T) int {
 	// Use a checked, rotating, non-ephemeral range on ordinary Linux and reserve
 	// every TCP/UDP candidate before returning it.
 	for tries := 0; tries < 300; tries++ {
-		base := 12000 + int(connectionFixtureSequence.Add(1)%300)*64
+		base := 12000 + int(connectionFixtureSequence.Add(1)%300)*96
 		var held []interface{ Close() error }
 		ok := true
 		for i := 0; i < 3*len(connectionCases); i++ {
@@ -71,6 +71,7 @@ func TestConnectionPlanRoundTrip(t *testing.T) {
 	p, master := connectionFixture(t, "192.0.2.10", ids)
 	p.EthernetPeer = "198.51.100.20"
 	p.XDILogicalID = 54321
+	p.XDILogicalUDP = 54322
 	link, err := encodeConnectionPlan(p)
 	if err != nil {
 		t.Fatal(err)
@@ -82,7 +83,7 @@ func TestConnectionPlanRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if restored.XDILogicalID != p.XDILogicalID || restored.EthernetPeer != p.EthernetPeer || len(restored.Cases) != len(ids) {
+	if restored.XDILogicalUDP != p.XDILogicalUDP || restored.XDILogicalID != p.XDILogicalID || restored.EthernetPeer != p.EthernetPeer || len(restored.Cases) != len(ids) {
 		t.Fatal("lost case list")
 	}
 	occupied := map[int]bool{}
@@ -294,8 +295,12 @@ func TestConnectionActualFRPCarriers(t *testing.T) {
 				}
 				time.Sleep(100 * time.Millisecond)
 			}
+			size := 64 << 10
+			if c.Protocol == "udp" {
+				size = connectionMaxDatagram
+			}
 			for _, op := range []byte{connectionUpload, connectionDownload} {
-				if _, err = boundedConnectionTransfer(ctx, c.Protocol, address, key, op, 64<<10, 5*time.Second); err != nil {
+				if _, err = boundedConnectionTransfer(ctx, c.Protocol, address, key, op, size, 5*time.Second); err != nil {
 					t.Fatal(op, err)
 				}
 			}

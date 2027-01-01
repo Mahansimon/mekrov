@@ -72,6 +72,16 @@ jobs:
           command -v bc >/dev/null
           sudo timeout 240s unshare --net --mount --fork --kill-child -- env BIN="$XDI_BACKPACK_TEST_BINARY" W="$RUNNER_TEMP/xdi-live" TRANSPORT=xdi bash "$dir/internal/e2e/testdata/revpcklive.sh" | tee "$RUNNER_TEMP/xdi-live.log"
           grep -q '^RESULT OK' "$RUNNER_TEMP/xdi-live.log"
+      - name: Verify option 9 classic TCP and real AF_PACKET on isolated veth
+        run: |
+          set -euo pipefail
+          fixtures="$RUNNER_TEMP/option9-fixture"
+          MEKROV_OPTION9_FIXTURE_DIR="$fixtures" go test -count=1 -run '^TestOption9IsolatedFixtureConfigs$' .
+          CGO_ENABLED=0 go build -trimpath -o "$RUNNER_TEMP/option9-mekrov" .
+          host_net="$(readlink /proc/self/ns/net)"
+          sudo timeout 220s unshare --net --mount --fork --kill-child -- "$GITHUB_WORKSPACE/scripts/test_option9_isolated.sh" "$RUNNER_TEMP/option9-mekrov" "$host_net" "$fixtures" | tee "$RUNNER_TEMP/option9-isolated.log"
+          grep -q '^RESULT OK ethernet:' "$RUNNER_TEMP/option9-isolated.log"
+          grep -q '^RESULT OK tcp:' "$RUNNER_TEMP/option9-isolated.log"
       - name: Verify the embedded public release key
         run: |
           python3 - <<'PYKEY'

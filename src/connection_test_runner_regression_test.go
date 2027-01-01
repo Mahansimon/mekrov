@@ -9,7 +9,7 @@ import (
 func TestCheckLongStartupDetailDoesNotDiscardWholeReport(t *testing.T) {
 	p := connectionPlan{Cases: []string{"mekrov-tcp", "xdi-rvs"}}
 	v := strings.Repeat("خطای سرویس ", 300) + " precise terminal cause"
-	r := connectionBoardReport{Rows: []connectionBoardRow{{ID: "mekrov-tcp", Status: "ok", OK: 60, Tried: 60, Total: 60, Down: 15, Up: 10}, {ID: "xdi-rvs", Status: "skipped", Detail: v}}, Stage: "Final result", Final: true, Sequence: 1}
+	r := connectionBoardReport{Rows: []connectionBoardRow{{ID: "mekrov-tcp", Status: "ok", OK: 60, Tried: 60, Total: 60, Down: 15, Up: 10, DownPeak: 15, UpPeak: 10, RTTKnown: true, RTT: 95}, {ID: "xdi-rvs", Status: "skipped", Detail: v}}, Stage: "Final result", Final: true, Sequence: 1}
 	if validCheckReport(p, r) {
 		t.Fatal("fixture did not exceed limit")
 	}

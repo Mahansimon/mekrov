@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"math"
 	"net"
 	"os/exec"
 	"os/signal"
@@ -170,25 +171,28 @@ func checkReportRoutes(p connectionPlan, r connectionBoardReport, finish bool, p
 	// Use xDiRvs only as a last resort for non-measurement reports. During
 	// its bandwidth sample, don't inject the board's own traffic on xDiRvs.
 	busy := false
+	activeSpeed := ""
 	for _, row := range r.Rows {
-		if row.ID == "xdi-rvs" && row.Status == "testing" && (row.Phase == "speed-down" || row.Phase == "speed-up" || row.Phase == "speed") {
-			busy = true
+		if c, _, ok := connectionCaseByID(row.ID); ok && row.Status == "testing" && (row.Phase == "speed-down" || row.Phase == "speed-up" || row.Phase == "speed") {
+			activeSpeed = row.ID
+			if c.XDI {
+				busy = true
+			}
 		}
 	}
 	var routes []string
 	for _, proto := range []string{"tcp", "udp"} {
 		for _, id := range p.Cases {
 			c, _, ok := connectionCaseByID(id)
-			if ok && !c.XDI && c.Protocol == proto && good[id] {
+			if ok && !c.XDI && c.Protocol == proto && good[id] && (id != activeSpeed || finish || r.Final) {
 				routes = append(routes, id)
 			}
 		}
 	}
-	if good["xdi-rvs"] && (!busy || r.Final || finish) {
+	if !busy || r.Final || finish {
 		for _, id := range p.Cases {
-			if id == "xdi-rvs" {
+			if c, _, ok := connectionCaseByID(id); ok && c.XDI && good[id] {
 				routes = append(routes, id)
-				break
 			}
 		}
 	}
@@ -196,12 +200,23 @@ func checkReportRoutes(p connectionPlan, r connectionBoardReport, finish bool, p
 }
 
 func checkNotifyRemote(ctx context.Context, p connectionPlan, r connectionBoardReport, finish bool, preferred ...string) bool {
-	return checkNotifyRemoteRoutes(ctx, p, r, finish, false, preferred...)
+	return checkNotifyRemoteRoutes(ctx, p, r, finish, "", preferred...)
 }
-func checkNotifyRemoteRoutes(ctx context.Context, p connectionPlan, r connectionBoardReport, finish, excludeXDI bool, preferred ...string) bool {
+func checkNotifyRemoteRoutes(ctx context.Context, p connectionPlan, r connectionBoardReport, finish bool, activeSpeed string, preferred ...string) bool {
+	budget := 10 * time.Second
+	if finish || r.Final {
+		budget = 30 * time.Second
+	}
+	ctx, cancelBudget := context.WithTimeout(ctx, budget)
+	defer cancelBudget()
 	for _, id := range checkReportRoutes(p, r, finish, preferred...) {
-		if excludeXDI && id == "xdi-rvs" {
+		if id == activeSpeed {
 			continue
+		}
+		if active, _, ok := connectionCaseByID(activeSpeed); ok && active.XDI {
+			if candidate, _, ok := connectionCaseByID(id); ok && candidate.XDI {
+				continue
+			}
 		}
 		c, _, _ := connectionCaseByID(id)
 		_, pub, _ := connectionPorts(p, c)
@@ -209,15 +224,30 @@ func checkNotifyRemoteRoutes(ctx context.Context, p connectionPlan, r connection
 		if finish {
 			mode = "finish"
 		}
-		cfg := checkHelperConfigFor(p, c, pub, mode)
+		frames := [][]byte{nil}
 		if !finish {
-			cfg.Report = checkRowsJSON(r)
+			var err error
+			frames, err = checkReportFrames(r, c.Protocol == "udp")
+			if err != nil {
+				continue
+			}
 		}
-		nctx, cancel := context.WithTimeout(ctx, 3*time.Second)
-		sent := false
-		err := checkHelper(nctx, cfg, func(e checkEvent) { sent = e.Type == "result" && e.Status == "ok" || e.Type == "ready" })
-		cancel()
-		if err == nil && sent {
+		delivered := true
+		for _, frame := range frames {
+			cfg := checkHelperConfigFor(p, c, pub, mode)
+			if !finish {
+				cfg.Report = frame
+			}
+			nctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+			sent := false
+			err := checkHelper(nctx, cfg, func(e checkEvent) { sent = e.Type == "result" && e.Status == "ok" || e.Type == "ready" })
+			cancel()
+			if err != nil || !sent {
+				delivered = false
+				break
+			}
+		}
+		if delivered {
 			return true
 		}
 		if ctx.Err() != nil {
@@ -267,7 +297,36 @@ func checkOfferLatest(ch chan connectionBoardReport, r connectionBoardReport) {
 	default:
 	}
 }
+
+// A helper verdict is accepted only with complete authenticated measurements.
+// A successful dial, a partial echo sample or a single speed direction cannot be green.
+func checkVerifyVerdict(p connectionPlan, c connectionCase, r connectionBoardRow) connectionBoardRow {
+	if r.Status != "ok" {
+		return r
+	}
+	want := 60
+	if p.Gaming {
+		want = 300
+	}
+	finite := func(v float64) bool { return !math.IsNaN(v) && !math.IsInf(v, 0) && v >= 0 }
+	valid := r.Total == want && r.Tried == want && r.OK == want && finite(r.RTT) && r.RTTKnown && finite(r.Loss) && r.Loss == 0
+	if valid && !p.Gaming && c.Protocol == "tcp" {
+		valid = finite(r.Down) && finite(r.Up) && finite(r.DownPeak) && finite(r.UpPeak) && r.Down > 0 && r.Up > 0 && r.DownPeak >= r.Down && r.UpPeak >= r.Up
+	}
+	if !valid {
+		r.Phase = ""
+		if r.OK > 0 {
+			r.Status = "unstable"
+		} else {
+			r.Status = "down"
+		}
+		r.Detail = checkBoundDetail("Incomplete verified test evidence; " + r.Detail)
+	}
+	return r
+}
+
 func checkResultReason(p connectionPlan, r connectionBoardRow, c connectionCase, inst *connectionInstance, gaming bool) connectionBoardRow {
+	r = checkVerifyVerdict(p, c, r)
 	if r.Status == "down" || r.Status == "unstable" {
 		if inst != nil && inst.engine != nil {
 			stats := inst.engine.Status()
@@ -286,10 +345,7 @@ func checkResultReason(p connectionPlan, r connectionBoardRow, c connectionCase,
 				r.Detail += "; " + evidence
 			}
 		}
-		if !c.XDI {
-			ctrl, _, _ := connectionPorts(p, c)
-			r.Detail += fmt.Sprintf("; control %d", ctrl)
-		}
+
 		if !gaming && c.Protocol == "tcp" && r.Down <= 0 && r.Up <= 0 && (r.Total == 0 || r.OK < r.Total) {
 			r.Detail += "; speed not run: stability did not pass"
 		}
@@ -301,6 +357,7 @@ func checkState(rows []connectionBoardRow, id string, row connectionBoardRow) {
 	for i := range rows {
 		if rows[i].ID == id {
 			row.ID = id
+			row.TestedPort = rows[i].TestedPort
 			row.Detail = checkBoundDetail(row.Detail)
 			rows[i] = row
 			return
@@ -366,20 +423,25 @@ func checkMeasure(ctx context.Context, p connectionPlan, c connectionCase, stage
 
 func selectCheckCases(host string) ([]string, error) {
 	title("CONNECTION TEST", "Transport selection")
-	opt(1, "◇", "All transports", "Regular carriers; optional raw tests")
+	opt(1, "◇", "All transports", "Separate TCP and UDP forwarding")
 	opt(2, "◇", "Only some", "Choose one or more")
-	v, err := choose("Select", "1", "1", "2")
+	opt(3, "◇", "TCP forwarding only", "All supported carriers")
+	opt(4, "◇", "UDP forwarding only", "All supported carriers")
+	v, err := choose("Select", "1", "1", "2", "3", "4")
 	if err != nil {
 		return nil, err
 	}
 	var ids []string
-	if v == "1" {
+	if v != "2" {
+		match := func(c connectionCase) bool {
+			return v == "1" || v == "3" && c.Protocol == "tcp" || v == "4" && c.Protocol == "udp"
+		}
 		for _, c := range connectionCases {
-			if !c.Ethernet && !c.XDI {
+			if !c.Ethernet && !c.XDI && match(c) {
 				ids = append(ids, c.ID)
 			}
 		}
-		if net.ParseIP(host).To4() != nil {
+		if v != "4" && net.ParseIP(host).To4() != nil {
 			if yes, e := promptBool("Include Ethernet", false); e != nil {
 				return nil, e
 			} else if yes {
@@ -389,7 +451,11 @@ func selectCheckCases(host string) ([]string, error) {
 		if yes, e := promptBool("Include Mekrov xDiRvs", false); e != nil {
 			return nil, e
 		} else if yes {
-			ids = append(ids, "xdi-rvs")
+			for _, c := range connectionCases {
+				if c.XDI && match(c) {
+					ids = append(ids, c.ID)
+				}
+			}
 		}
 		return ids, nil
 	}
@@ -423,7 +489,7 @@ func selectCheckCases(host string) ([]string, error) {
 func checkDetails(rows []connectionBoardRow) {
 	var bad []connectionBoardRow
 	for _, r := range rows {
-		if r.Detail != "" && (r.Status != "ok" || strings.Contains(r.Detail, "speed varied")) {
+		if r.TestedPort != "" || r.Detail != "" && (r.Status != "ok" || strings.Contains(r.Detail, "speed varied")) {
 			bad = append(bad, r)
 		}
 	}
@@ -434,7 +500,7 @@ func checkDetails(rows []connectionBoardRow) {
 		return
 	}
 	for _, r := range bad {
-		text("  "+checkRowName(r.ID)+" · "+safeLog(r.Detail), "gold")
+		text("  "+checkRowName(r.ID)+" · "+r.TestedPort+" · "+safeLog(r.Detail), "gold")
 	}
 }
 
@@ -464,6 +530,21 @@ func runConnectionTestServer() (retErr error) {
 	peer := ""
 	xdiPeer := ""
 	xdiLogicalID := 0
+	xdiLogicalUDP := 0
+	exactControl := 0
+	if len(ids) == 1 {
+		c, _, _ := connectionCaseByID(ids[0])
+		if !c.XDI {
+			if yes, e := promptBool("Test the exact control port planned for your tunnel", false); e != nil {
+				return e
+			} else if yes {
+				exactControl, err = portAsk("Exact free control port", base)
+				if err != nil {
+					return err
+				}
+			}
+		}
+	}
 	xdiPreset := ""
 	xdiGuard := false
 	for _, id := range ids {
@@ -473,7 +554,7 @@ func runConnectionTestServer() (retErr error) {
 				return err
 			}
 		}
-		if id == "xdi-rvs" && !xdiIP(host, false) {
+		if (id == "xdi-rvs" || id == "xdi-rvs-udp") && !xdiIP(host, false) && xdiPeer == "" {
 			for {
 				xdiPeer, err = promptHost("Iran literal IP for xDiRvs", xdiPeer)
 				if err != nil {
@@ -485,7 +566,7 @@ func runConnectionTestServer() (retErr error) {
 				text("  Enter an IP address (not domain).", "red")
 			}
 		}
-		if id == "xdi-rvs" {
+		if (id == "xdi-rvs" || id == "xdi-rvs-udp") && xdiPreset == "" {
 			xdiPreset, err = choose("xDiRvs test preset", "turbo", "balance", "turbo", "aggressive")
 			if err != nil {
 				return err
@@ -494,10 +575,15 @@ func runConnectionTestServer() (retErr error) {
 			if err != nil {
 				return err
 			}
-			xdiLogicalID, err = pickXDITestLogicalID()
-			if err != nil {
-				return fmt.Errorf("xDiRvs test ID: %w", err)
-			}
+		}
+		if id == "xdi-rvs" {
+			xdiLogicalID, err = pickXDITestLogicalID(xdiLogicalUDP)
+		}
+		if id == "xdi-rvs-udp" {
+			xdiLogicalUDP, err = pickXDITestLogicalID(xdiLogicalID)
+		}
+		if err != nil {
+			return fmt.Errorf("xDiRvs test ID: %w", err)
 		}
 	}
 	idbytes := make([]byte, 4)
@@ -509,7 +595,7 @@ func runConnectionTestServer() (retErr error) {
 	if err != nil {
 		return err
 	}
-	p := connectionPlan{Version: connectionPlanVersion, Build: version, ID: id, Host: host, Base: base, Token: master.Token, Cert: master.CertPEM, Noise: master.NoisePublic, Cases: ids, EthernetPeer: peer, XDIPeerIP: xdiPeer, XDILogicalID: xdiLogicalID, XDIPreset: xdiPreset, XDIGuard: xdiGuard, Gaming: mode == "2"}
+	p := connectionPlan{Version: connectionPlanVersion, Build: version, ID: id, Host: host, Base: base, Token: master.Token, Cert: master.CertPEM, Noise: master.NoisePublic, Cases: ids, EthernetPeer: peer, XDIPeerIP: xdiPeer, XDILogicalID: xdiLogicalID, XDILogicalUDP: xdiLogicalUDP, ExactControl: exactControl, XDIPreset: xdiPreset, XDIGuard: xdiGuard, Gaming: mode == "2"}
 	if err = p.validate(); err != nil {
 		return err
 	}
@@ -520,7 +606,7 @@ func runConnectionTestServer() (retErr error) {
 		c, _, _ := connectionCaseByID(id)
 		port, _, _ := connectionPorts(p, c)
 		if c.XDI {
-			text(fmt.Sprintf("  xDiRvs: ICMP Echo · %s · guard %t (test ID %d)", p.XDIPreset, p.XDIGuard, p.XDILogicalID), "dim")
+			text(fmt.Sprintf("  xDiRvs: ICMP Echo · %s · guard %t (test ID %d)", p.XDIPreset, p.XDIGuard, connectionXDILogicalID(p, c)), "dim")
 			continue
 		}
 		if c.Ethernet {
@@ -545,6 +631,7 @@ func runConnectionTestServer() (retErr error) {
 	if !p.Gaming {
 		text("  Full Test measures sustained maximum rates and can use substantial traffic.", "gold")
 	}
+	text("  PASS applies only to the listed control port, forward protocol and temporary authenticated loopback backend. Public ingress / your real backend are NOT tested.", "gold")
 	text("  Existing services and settings are unchanged.", "dim")
 	if p.XDIGuard {
 		text("  xDiRvs only: per-test ICMP firewall rules will be removed on stop.", "gold")
@@ -574,7 +661,8 @@ func runConnectionTestServer() (retErr error) {
 	board := newCheckBoard(p.Gaming)
 	r := connectionBoardReport{Stage: "Preparing"}
 	for _, id := range ids {
-		r.Rows = append(r.Rows, connectionBoardRow{ID: id, Status: "starting"})
+		c, _, _ := connectionCaseByID(id)
+		r.Rows = append(r.Rows, connectionBoardRow{ID: id, Status: "starting", TestedPort: checkTestedPort(p, c)})
 	}
 	board.draw(r, true)
 	var active []string
@@ -659,7 +747,7 @@ func runConnectionTestServer() (retErr error) {
 	remoteDone := make(chan struct{})
 	remoteCtx, stopRemote := context.WithCancel(ctx)
 	var remoteDelivery sync.Mutex
-	xdiSpeedActive := false
+	activeSpeedID := ""
 	go func() {
 		defer close(remoteDone)
 		for {
@@ -668,7 +756,7 @@ func runConnectionTestServer() (retErr error) {
 				return
 			case report := <-remoteQueue:
 				remoteDelivery.Lock()
-				checkNotifyRemoteRoutes(remoteCtx, p, report, false, xdiSpeedActive, readyRoutes...)
+				checkNotifyRemoteRoutes(remoteCtx, p, report, false, activeSpeedID, readyRoutes...)
 				remoteDelivery.Unlock()
 			}
 		}
@@ -679,8 +767,10 @@ func runConnectionTestServer() (retErr error) {
 	refresh := func() {
 		board.draw(r, false)
 		reportEvery := time.Second
-		if routes := checkReportRoutes(p, r, false, readyRoutes...); len(routes) == 1 && routes[0] == "xdi-rvs" {
-			reportEvery = 5 * time.Second
+		if routes := checkReportRoutes(p, r, false, readyRoutes...); len(routes) > 0 {
+			if c, _, ok := connectionCaseByID(routes[0]); ok && (c.XDI || c.Protocol == "udp") {
+				reportEvery = 5 * time.Second
+			}
 		}
 		if time.Since(lastNotify) >= reportEvery {
 			relay()
@@ -693,6 +783,10 @@ func runConnectionTestServer() (retErr error) {
 	for remaining := len(active); remaining > 0; {
 		select {
 		case u := <-events:
+			if u.row.Status == "ok" {
+				c, _, _ := connectionCaseByID(u.id)
+				u.row = checkVerifyVerdict(p, c, u.row)
+			}
 			if u.done {
 				remaining--
 				c, _, _ := connectionCaseByID(u.id)
@@ -714,12 +808,10 @@ func runConnectionTestServer() (retErr error) {
 			}
 			id := r.Rows[i].ID
 			c, _, _ := connectionCaseByID(id)
-			if c.XDI {
-				// Drain any earlier report before starting this carrier’s sample.
-				remoteDelivery.Lock()
-				xdiSpeedActive = true
-				remoteDelivery.Unlock()
-			}
+			// Drain an earlier report; never send progress on the measured carrier.
+			remoteDelivery.Lock()
+			activeSpeedID = id
+			remoteDelivery.Unlock()
 			r.Stage = "Speed test · " + checkRowName(id)
 			r.Rows[i].Phase = "speed-down"
 			board.draw(r, true)
@@ -732,7 +824,7 @@ func runConnectionTestServer() (retErr error) {
 			for running := true; running; {
 				select {
 				case u := <-speedevents:
-					r.Rows[i] = checkMergeSpeed(r.Rows[i], u.row)
+					r.Rows[i] = checkVerifyVerdict(p, c, checkMergeSpeed(r.Rows[i], u.row))
 					if u.done {
 						r.Rows[i] = checkResultReason(p, r.Rows[i], c, started[id], p.Gaming)
 					}
@@ -744,15 +836,16 @@ func runConnectionTestServer() (retErr error) {
 					refresh()
 				}
 			}
-			if c.XDI {
-				remoteDelivery.Lock()
-				xdiSpeedActive = false
-				remoteDelivery.Unlock()
-				relay()
-			}
+			remoteDelivery.Lock()
+			activeSpeedID = ""
+			remoteDelivery.Unlock()
+			relay()
 		}
 	}
 	for i := range r.Rows {
+		c, _, _ := connectionCaseByID(r.Rows[i].ID)
+		r.Rows[i] = checkVerifyVerdict(p, c, r.Rows[i])
+		r.Rows[i].TestedPort = checkTestedPort(p, c)
 		if r.Rows[i].Status == "testing" || r.Rows[i].Status == "waiting" || r.Rows[i].Status == "starting" {
 			r.Rows[i].Status = "skipped"
 			r.Rows[i].Phase = ""
@@ -822,11 +915,13 @@ func runConnectionTestClient() (retErr error) {
 	board := newCheckBoard(p.Gaming)
 	r := connectionBoardReport{Stage: "Connecting"}
 	for _, id := range p.Cases {
-		r.Rows = append(r.Rows, connectionBoardRow{ID: id, Status: "starting"})
+		c, _, _ := connectionCaseByID(id)
+		r.Rows = append(r.Rows, connectionBoardRow{ID: id, Status: "starting", TestedPort: checkTestedPort(p, c)})
 	}
 	board.draw(r, true)
 	reports := make(chan connectionBoardReport, 1)
 	var reportMu sync.Mutex
+	assembler := &checkReportAssembler{}
 	var queuedSeq uint64
 	var queuedFinal bool
 	queueReport := func(incoming connectionBoardReport) {
@@ -860,8 +955,7 @@ func runConnectionTestClient() (retErr error) {
 				case "ready":
 					once.Do(func() { ready <- nil })
 				case "report":
-					var incoming connectionBoardReport
-					if json.Unmarshal(v.Report, &incoming) == nil && validCheckReport(p, incoming) {
+					if incoming, complete := assembler.add(v.Report); complete && validCheckReport(p, incoming) {
 						queueReport(incoming)
 					}
 				case "finished":
@@ -916,6 +1010,9 @@ func runConnectionTestClient() (retErr error) {
 	}
 	r.Stage = "Waiting for Iran results"
 	board.draw(r, true)
+	initialReport := time.NewTimer(4 * time.Minute)
+	defer initialReport.Stop()
+	initialDeadline := initialReport.C
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
 	accept := func(incoming connectionBoardReport) {
@@ -935,7 +1032,22 @@ func runConnectionTestClient() (retErr error) {
 		select {
 		case incoming := <-reports:
 			accept(incoming)
+			initialDeadline = nil
+			initialReport.Stop()
 			board.draw(r, r.Final)
+		case <-initialDeadline:
+			for i := range r.Rows {
+				if r.Rows[i].Status != "skipped" {
+					r.Rows[i].Status = "skipped"
+					r.Rows[i].Detail = "No authenticated result received from Iran; not measured"
+				}
+			}
+			r.Stage = "No authenticated report from Iran"
+			r.Final = true
+			board.draw(r, true)
+			cleanup()
+			checkDetails(r.Rows)
+			return nil
 		case <-ticker.C:
 			if !r.Final {
 				board.draw(r, false)
@@ -973,8 +1085,16 @@ func validCheckReport(p connectionPlan, r connectionBoardReport) bool {
 		return false
 	}
 	seen := map[string]bool{}
+	selected := map[string]bool{}
+	for _, id := range p.Cases {
+		selected[id] = true
+	}
 	for _, row := range r.Rows {
-		if _, _, ok := connectionCaseByID(row.ID); !ok || seen[row.ID] || len(row.Detail) > 1024 || row.OK < 0 || row.Tried < row.OK || row.Total < row.Tried || row.Total > 300 {
+		c, _, ok := connectionCaseByID(row.ID)
+		if !ok || seen[row.ID] || (!selected[row.ID] && row.Status != "skipped") || len(row.Detail) > 1024 || row.OK < 0 || row.Tried < row.OK || row.Total < row.Tried || row.Total > 300 {
+			return false
+		}
+		if row.Status == "ok" && checkVerifyVerdict(p, c, row).Status != "ok" {
 			return false
 		}
 		seen[row.ID] = true

@@ -137,3 +137,47 @@ func TestConnectionXDIUsesPairedLogicalIDWithoutRetry(t *testing.T) {
 		t.Fatalf("foreign collision not reported safely: %v calls=%d removes=%d", err, calls, removes)
 	}
 }
+
+func TestConnectionXDIUDPIsIndependent(t *testing.T) {
+	p, _ := connectionFixture(t, "192.0.2.10", []string{"xdi-rvs", "xdi-rvs-udp"})
+	p.XDILogicalID = 28044
+	p.XDILogicalUDP = 28045
+	p.XDIPreset = "turbo"
+	p.XDIGuard = true
+	if err := p.validate(); err != nil {
+		t.Fatal(err)
+	}
+	p.XDILogicalUDP = p.XDILogicalID
+	if p.validate() == nil {
+		t.Fatal("same logical ID accepted")
+	}
+	p.XDILogicalUDP = 28045
+	oldInstall, oldRemove := connectionInstallXDI, connectionRemoveXDI
+	defer func() { connectionInstallXDI = oldInstall; connectionRemoveXDI = oldRemove }()
+	var seen []XDIConfig
+	connectionInstallXDI = func(q XDIConfig, temp bool) error {
+		if !temp {
+			t.Fatal("not a temporary instance")
+		}
+		seen = append(seen, q)
+		return q.validate()
+	}
+	connectionRemoveXDI = func(string) error { return nil }
+	for _, id := range p.Cases {
+		c, _, _ := connectionCaseByID(id)
+		close, _, e := startXDIConnectionCase(context.Background(), p, c, "server")
+		if e != nil {
+			t.Fatal(e)
+		}
+		if e = close(); e != nil {
+			t.Fatal(e)
+		}
+	}
+	if len(seen) != 2 || seen[0].Control == seen[1].Control || seen[0].Token == seen[1].Token || seen[1].Protocol != "udp" || !seen[1].ICMPGuard {
+		t.Fatal("xDiRvs UDP not isolated", len(seen))
+	}
+	toml, e := xdiTOML(seen[1])
+	if e != nil || !strings.Contains(toml, `port_protocol = "udp"`) || !strings.Contains(toml, "accept_udp = true") {
+		t.Fatal("invalid UDP xDiRvs profile", e)
+	}
+}

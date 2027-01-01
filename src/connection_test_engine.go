@@ -51,26 +51,42 @@ var connectionCases = []connectionCase{
 	{ID: "frp-kcp", FRP: "kcp", Protocol: "tcp"},
 	{ID: "mekrov-ethernet", Transport: "mekrov-tcp", Protocol: "tcp", Ethernet: true},
 	{ID: "xdi-rvs", Protocol: "tcp", XDI: true},
+	// Prior case indices stay stable; append independently measured forwarding modes.
+	{ID: "frp-tcp-udp", FRP: "tcp", Protocol: "udp"},
+	{ID: "frp-quic-udp", FRP: "quic", Protocol: "udp"},
+	{ID: "frp-kcp-udp", FRP: "kcp", Protocol: "udp"},
+	{ID: "mekrov-tcp-udp", Transport: "mekrov-tcp", Protocol: "udp"},
+	{ID: "tcp-tls-udp", Transport: "tcp-tls", Protocol: "udp"},
+	{ID: "wss-udp", Transport: "wss", Protocol: "udp"},
+	{ID: "h2-udp", Transport: "h2", Protocol: "udp"},
+	{ID: "h3-udp", Transport: "h3", Protocol: "udp"},
+	{ID: "quic-udp", Transport: "quic", Protocol: "udp"},
+	{ID: "quic-datagram-tcp", Transport: "quic-datagram", Protocol: "tcp"},
+	{ID: "kcp-udp", Transport: "kcp", Protocol: "udp"},
+	{ID: "kcp-lite-udp", Transport: "kcp-lite", Protocol: "udp"},
+	{ID: "xdi-rvs-udp", Protocol: "udp", XDI: true},
 }
 
-const connectionPlanVersion = 4
+const connectionPlanVersion = 5
 
 type connectionPlan struct {
-	Version      int      `json:"v"`
-	Build        string   `json:"build"`
-	ID           string   `json:"id"`
-	Host         string   `json:"host"`
-	Base         int      `json:"base"`
-	Token        string   `json:"token"`
-	Cert         string   `json:"cert"`
-	Noise        string   `json:"noise"`
-	Cases        []string `json:"cases"`
-	EthernetPeer string   `json:"ethernetPeer,omitempty"`
-	XDIPeerIP    string   `json:"xdiPeerIP,omitempty"`
-	XDILogicalID int      `json:"xdiLogicalID,omitempty"`
-	XDIPreset    string   `json:"xdiPreset,omitempty"`
-	XDIGuard     bool     `json:"xdiGuard,omitempty"`
-	Gaming       bool     `json:"gaming,omitempty"`
+	Version       int      `json:"v"`
+	Build         string   `json:"build"`
+	ID            string   `json:"id"`
+	Host          string   `json:"host"`
+	Base          int      `json:"base"`
+	Token         string   `json:"token"`
+	Cert          string   `json:"cert"`
+	Noise         string   `json:"noise"`
+	Cases         []string `json:"cases"`
+	EthernetPeer  string   `json:"ethernetPeer,omitempty"`
+	XDIPeerIP     string   `json:"xdiPeerIP,omitempty"`
+	XDILogicalID  int      `json:"xdiLogicalID,omitempty"`
+	XDILogicalUDP int      `json:"xdiLogicalUDP,omitempty"`
+	ExactControl  int      `json:"exactControl,omitempty"`
+	XDIPreset     string   `json:"xdiPreset,omitempty"`
+	XDIGuard      bool     `json:"xdiGuard,omitempty"`
+	Gaming        bool     `json:"gaming,omitempty"`
 }
 
 func connectionCaseByID(id string) (connectionCase, int, bool) {
@@ -85,7 +101,11 @@ func connectionCaseByID(id string) (connectionCase, int, bool) {
 func connectionPorts(p connectionPlan, c connectionCase) (int, int, int) {
 	_, i, _ := connectionCaseByID(c.ID)
 	base := p.Base + i*3
-	return base, base + 1, base + 2
+	ctrl := base
+	if p.ExactControl != 0 {
+		ctrl = p.ExactControl
+	}
+	return ctrl, base + 1, base + 2
 }
 
 func (p connectionPlan) validate() error {
@@ -120,7 +140,7 @@ func (p connectionPlan) validate() error {
 			if p.XDIPreset != "" && !xdiValidPreset(p.XDIPreset) {
 				return errors.New("invalid xDiRvs Connection Test preset")
 			}
-			if p.XDILogicalID < 1024 || p.XDILogicalID > 65535 {
+			if id := connectionXDILogicalID(p, c); id < 1024 || id > 65535 {
 				return errors.New("xDiRvs Connection Test requires an independent logical ID")
 			}
 		}
@@ -131,10 +151,30 @@ func (p connectionPlan) validate() error {
 			}
 		}
 	}
-	if !seen["xdi-rvs"] && (p.XDIGuard || p.XDIPreset != "") {
+	if !seen["xdi-rvs"] && !seen["xdi-rvs-udp"] && (p.XDIGuard || p.XDIPreset != "") {
 		return errors.New("xDiRvs settings without an xDiRvs test case")
 	}
+	if seen["xdi-rvs"] && seen["xdi-rvs-udp"] && p.XDILogicalID == p.XDILogicalUDP {
+		return errors.New("xDiRvs test identifiers must differ")
+	}
+	if p.ExactControl != 0 {
+		if len(p.Cases) != 1 || !validPort(p.ExactControl) {
+			return errors.New("exact control port requires one selected case")
+		}
+		c, _, _ := connectionCaseByID(p.Cases[0])
+		_, pub, target := connectionPorts(p, c)
+		if c.XDI || p.ExactControl == pub || p.ExactControl == target {
+			return errors.New("exact test control port conflicts with temporary ports or ICMP logical ID")
+		}
+	}
 	return nil
+}
+
+func connectionXDILogicalID(p connectionPlan, c connectionCase) int {
+	if c.Protocol == "udp" {
+		return p.XDILogicalUDP
+	}
+	return p.XDILogicalID
 }
 
 func encodeConnectionPlan(p connectionPlan) (string, error) {

@@ -986,6 +986,11 @@ func (e *Engine) responsiveOpenAlternate(l *link) bool {
 // exactly one other live lane within the existing total setup budget,
 // never replaying an established stream or a backend request.
 func (e *Engine) openTCPPeer(base *link) (Stream, *link, error) {
+	return e.openPeerStream(base, true)
+}
+
+// Diagnostics use the same bounded lane selection, but must not inflate user OPEN stage statistics.
+func (e *Engine) openPeerStream(base *link, account bool) (Stream, *link, error) {
 	if base == nil {
 		return nil, nil, errors.New("no authenticated peer")
 	}
@@ -1047,13 +1052,15 @@ func (e *Engine) openTCPPeer(base *link) (Stream, *link, error) {
 				}
 			}
 		}
-		e.nativeOpen.finish(start, err == nil)
+		if account {
+			e.nativeOpen.finish(start, err == nil)
+		}
 		cancel()
 		if l.lane.Multi {
 			l.openings.Add(-1)
 		}
 		if err == nil {
-			if attempt > 0 {
+			if attempt > 0 && account {
 				e.openRetryRecovered.Add(1)
 			}
 			return s, l, nil
@@ -2263,6 +2270,10 @@ func (e *Engine) admitBenchmark() bool {
 		}
 	}
 }
+
+const benchmarkStageTimeout = 15 * time.Second
+const benchmarkAPITimeout = 50 * time.Second // at most 15s OPEN + 2 bounded directions and reply margin
+
 func (e *Engine) handleBench(s Stream) {
 	if !e.admitBenchmark() {
 		return
@@ -2275,19 +2286,18 @@ func (e *Engine) handleBench(s Stream) {
 	if n < 1 || n > 8<<20 {
 		return
 	}
-	s.SetDeadline(time.Now().Add(15 * time.Second))
+	s.SetDeadline(time.Now().Add(benchmarkStageTimeout))
 	if _, err := io.CopyN(io.Discard, s, n); err != nil {
 		return
 	}
+	// Upload no longer consumes the entire download deadline.
+	s.SetDeadline(time.Now().Add(benchmarkStageTimeout))
 	if writeAll(s, []byte{1}) != nil {
 		return
 	}
 	buf := make([]byte, 32*1024)
 	for n > 0 {
-		a := int64(len(buf))
-		if a > n {
-			a = n
-		}
+		a := min(int64(len(buf)), n)
 		if writeAll(s, buf[:a]) != nil {
 			return
 		}
@@ -2297,10 +2307,26 @@ func (e *Engine) handleBench(s Stream) {
 
 type BenchResult struct {
 	Transport    string  `json:"transport"`
+	Carrier      string  `json:"carrier,omitempty"`
+	SampleBytes  int     `json:"sample_bytes,omitempty"`
 	UploadMbps   float64 `json:"upload_mbps"`
 	DownloadMbps float64 `json:"download_mbps"`
 	RTT          float64 `json:"probe_rtt_ms"`
 	Error        string  `json:"error,omitempty"`
+}
+
+// A recent delivered rate is only a sizing hint, never a reported measurement.
+// A fixed 4 MiB each way was unusable on severely restricted links. Keep the
+// original upper bound, but start with a short real sample if capacity is unknown.
+func benchmarkSampleBytes(deliveredKbps int64) int {
+	const low, high, chunk = 256 << 10, 4 << 20, 32 << 10
+	if deliveredKbps <= 0 {
+		return 512 << 10
+	}
+	// Approximately two seconds of recent aggregate delivery, bounded against
+	// overflow as well as tiny samples. This is not a capacity estimate.
+	n := min(int64(high), max(int64(low), min(deliveredKbps, int64(20000))*250))
+	return int(n) / chunk * chunk
 }
 
 func (e *Engine) Benchmark() BenchResult {
@@ -2308,41 +2334,76 @@ func (e *Engine) Benchmark() BenchResult {
 	if l == nil {
 		return BenchResult{Error: "no authenticated route"}
 	}
-	if _, ok := l.s.(*dtlsSession); ok {
-		return BenchResult{Transport: l.ep.Transport, Error: "throughput benchmark is stream-only; datagram health measured separately"}
+	r := BenchResult{Transport: l.ep.Transport, RTT: l.state().RTT}
+	if e.c.PacketCarrier == nativePacketLabMode && l.ep.Transport == "mekrov-tcp" {
+		r.Carrier = "Ethernet / AF_PACKET"
 	}
-	ctx, cancel := context.WithTimeout(e.ctx, 15*time.Second)
-	defer cancel()
-	s, err := l.s.Open(ctx)
+	if _, ok := l.s.(*dtlsSession); ok {
+		r.Error = "throughput benchmark is stream-only; datagram health measured separately"
+		return r
+	}
+	// Like normal data OPEN, try a healthy alternate before sending a single
+	// operation byte. Never repeat a benchmark after partial transfer.
+	var s Stream
+	selected := l
+	var err error
+	if l.lane.Multi {
+		s, selected, err = e.openPeerStream(l, false)
+	} else {
+		ctx, cancel := context.WithTimeout(e.ctx, benchmarkStageTimeout)
+		defer cancel()
+		s, err = l.s.Open(ctx)
+	}
 	if err != nil {
-		return BenchResult{Error: err.Error()}
+		r.Error = "Benchmark stream open: " + err.Error()
+		return r
 	}
 	defer s.Close()
-	s.SetDeadline(time.Now().Add(15 * time.Second))
-	const n = 4 << 20
+	r.Transport, r.RTT = selected.ep.Transport, selected.state().RTT
+	var hint int64
+	if e.autoSend != nil && selected.ep.Transport == "mekrov-tcp" {
+		hint = e.autoSend.measuredKbps.Load()
+	}
+	n := 4 << 20
+	if selected.ep.Transport == "mekrov-tcp" {
+		n = benchmarkSampleBytes(hint)
+	}
+	r.SampleBytes = n
+	s.SetDeadline(time.Now().Add(benchmarkStageTimeout))
 	var h [5]byte
 	h[0] = opBench
-	binary.BigEndian.PutUint32(h[1:], n)
+	binary.BigEndian.PutUint32(h[1:], uint32(n))
 	if err = writeAll(s, h[:]); err != nil {
-		return BenchResult{Error: err.Error()}
+		r.Error = "Benchmark request: " + err.Error()
+		return r
 	}
 	b := make([]byte, 32*1024)
 	start := time.Now()
 	for i := 0; i < n; i += len(b) {
 		if err = writeAll(s, b); err != nil {
-			return BenchResult{Error: err.Error()}
+			r.Error = "Benchmark upload: " + err.Error()
+			return r
 		}
 	}
 	var ack [1]byte
-	if _, err = io.ReadFull(s, ack[:]); err != nil || ack[0] != 1 {
-		return BenchResult{Error: "benchmark upload failed"}
+	if _, err = io.ReadFull(s, ack[:]); err != nil {
+		r.Error = "Benchmark upload not acknowledged (peer busy, closed or timeout): " + err.Error()
+		return r
 	}
-	up := float64(n) * 8 / time.Since(start).Seconds() / 1e6
+	if ack[0] != 1 {
+		r.Error = "Benchmark upload not acknowledged: unexpected peer response"
+		return r
+	}
+	r.UploadMbps = float64(n) * 8 / time.Since(start).Seconds() / 1e6
+	// Retain a completely acknowledged upload if the download fails.
+	s.SetDeadline(time.Now().Add(benchmarkStageTimeout))
 	start = time.Now()
-	if _, err = io.CopyN(io.Discard, s, n); err != nil {
-		return BenchResult{Error: err.Error()}
+	if _, err = io.CopyN(io.Discard, s, int64(n)); err != nil {
+		r.Error = "Benchmark download: " + err.Error()
+		return r
 	}
-	return BenchResult{Transport: l.ep.Transport, UploadMbps: up, DownloadMbps: float64(n) * 8 / time.Since(start).Seconds() / 1e6, RTT: l.state().RTT}
+	r.DownloadMbps = float64(n) * 8 / time.Since(start).Seconds() / 1e6
+	return r
 }
 func (e *Engine) LocalAPI(path string) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
@@ -2389,6 +2450,9 @@ func (e *Engine) handleAPI(c io.ReadWriter) {
 		return
 	}
 	if req.Action == "benchmark" {
+		if d, ok := c.(interface{ SetDeadline(time.Time) error }); ok {
+			_ = d.SetDeadline(time.Now().Add(benchmarkAPITimeout))
+		}
 		json.NewEncoder(c).Encode(e.Benchmark())
 	} else if req.Action == "route" {
 		e.mu.Lock()
