@@ -6,6 +6,8 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -102,7 +104,7 @@ func TestCheckFRPQUICRejectsWrongBackendThenMeasures(t *testing.T) {
 	probeCtx, probeStop := context.WithTimeout(ctx, 2*time.Second)
 	bad := checkMeasure(probeCtx, p, c, "stability", func(connectionBoardRow) {})
 	probeStop()
-	if bad.Status != "down" || bad.OK != 0 {
+	if bad.Status != "skipped" || bad.OK != 0 {
 		t.Fatal("false pass on listening FRP with wrong backend", bad)
 	}
 	fs[0].stop()
@@ -141,4 +143,157 @@ func TestCheckFRPQUICRejectsWrongBackendThenMeasures(t *testing.T) {
 			t.Log("FRP QUIC UDP: 60/60 authenticated echoes")
 		}
 	}
+}
+
+// The public control endpoint has a TCP listener that deliberately cannot
+// forward anything. QUIC must fail while UDP is discarded, then carry
+// authenticated application traffic when only the UDP relay is enabled.
+func TestCheckFRPQUICExactControlNeedsActualUDP(t *testing.T) {
+	bin, dir := os.Getenv("MEKROV_MEASURE_TEST_BINARY"), os.Getenv("MEKROV_FRP_TEST_DIR")
+	if bin == "" || dir == "" {
+		t.Skip("actual bundled helper and FRP required")
+	}
+	old, oldFRP := checkHelperBinary, connectionFRPBinaryPath
+	checkHelperBinary = bin
+	connectionFRPBinaryPath = func(role string) string {
+		if role == "server" {
+			return filepath.Join(dir, "frps")
+		}
+		return filepath.Join(dir, "frpc")
+	}
+	defer func() { checkHelperBinary = old; connectionFRPBinaryPath = oldFRP }()
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	defer cancel()
+	p, master := connectionFixture(t, "127.0.0.1", []string{"frp-quic"})
+	c, _, _ := connectionCaseByID(p.Cases[0])
+	udp, e := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer udp.Close()
+	p.ExactControl = udp.LocalAddr().(*net.UDPAddr).Port
+	decoy, e := net.Listen("tcp4", addrFor("127.0.0.1", p.ExactControl))
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer decoy.Close()
+	var tcpHits, udpHits atomic.Int32
+	go func() {
+		for {
+			conn, e := decoy.Accept()
+			if e != nil {
+				return
+			}
+			tcpHits.Add(1)
+			conn.Close()
+		}
+	}()
+	internal, e := net.Listen("tcp4", "127.0.0.1:0")
+	if e != nil {
+		t.Fatal(e)
+	}
+	internalPort := internal.Addr().(*net.TCPAddr).Port
+	internal.Close()
+	sp := p
+	sp.ExactControl = internalPort
+	srv, e := startConnectionInstance(ctx, sp, c, "server", master.KeyPEM, master.NoisePrivate)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer srv.close()
+	up, e := net.DialUDP("udp4", nil, &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: internalPort})
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer up.Close()
+	var allow atomic.Bool
+	var peer *net.UDPAddr
+	var mu sync.Mutex
+	go func() {
+		b := make([]byte, 65536)
+		for {
+			n, from, e := udp.ReadFromUDP(b)
+			if e != nil {
+				return
+			}
+			udpHits.Add(1)
+			mu.Lock()
+			peer = from
+			mu.Unlock()
+			if allow.Load() {
+				_, _ = up.Write(b[:n])
+			}
+		}
+	}()
+	go func() {
+		b := make([]byte, 65536)
+		for {
+			n, e := up.Read(b)
+			if e != nil {
+				return
+			}
+			mu.Lock()
+			to := peer
+			mu.Unlock()
+			if to != nil && allow.Load() {
+				_, _ = udp.WriteToUDP(b[:n], to)
+			}
+		}
+	}()
+	// Compare the exact test client configuration against the same
+	// production export/import path, including control port and TLS.
+	production := connectionFRPConfig(p, c, "server", master.KeyPEM)
+	link, e := frpLink(production)
+	if e != nil {
+		t.Fatal(e)
+	}
+	parsed, e := parseFRPLink(link)
+	if e != nil {
+		t.Fatal(e)
+	}
+	testClient := connectionFRPConfig(p, c, "client", "")
+	if frpToml(parsed, "/fixture", "127.0.0.1") != frpToml(testClient, "/fixture", "127.0.0.1") {
+		t.Fatal("test FRP client config differs from production pairing")
+	}
+	_, _, target := connectionPorts(p, c)
+	bctx, stop := context.WithCancel(ctx)
+	defer stop()
+	ready := make(chan struct{}, 1)
+	done := make(chan error, 1)
+	go func() {
+		done <- checkHelper(bctx, checkHelperConfigFor(p, c, target, "serve"), func(v checkEvent) {
+			if v.Type == "ready" {
+				ready <- struct{}{}
+			}
+		})
+	}()
+	defer func() { stop(); <-done }()
+	select {
+	case <-ready:
+	case <-ctx.Done():
+		t.Fatal("backend not ready")
+	}
+	cli, e := startConnectionInstance(ctx, p, c, "client", "", "")
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer cli.close()
+	deadline := time.Now().Add(8 * time.Second)
+	for udpHits.Load() == 0 && time.Now().Before(deadline) {
+		time.Sleep(50 * time.Millisecond)
+	}
+	if checkProbe(ctx, p, c) {
+		t.Fatal("QUIC passed despite UDP intentionally discarded")
+	}
+	if udpHits.Load() == 0 {
+		t.Fatal("no real QUIC UDP attempts were observed")
+	}
+	allow.Store(true)
+	if !checkWaitPeer(ctx, p) {
+		t.Fatal("real QUIC did not pass after enabling UDP relay")
+	}
+	if tcpHits.Load() != 0 {
+		t.Fatalf("FRP QUIC used unexpected TCP control connections: %d", tcpHits.Load())
+	}
+	t.Logf("FRP QUIC rejected TCP-open/UDP-blocked endpoint, then authenticated via UDP-only relay (%d datagrams); test and production pairing TOML identical", udpHits.Load())
 }

@@ -13,6 +13,7 @@ import (
 	"log"
 	"math"
 	"net"
+	"os"
 	"os/exec"
 	"os/signal"
 	"strconv"
@@ -28,7 +29,14 @@ import (
 // protocol. No fallback to a five-ping imitation is allowed.
 var checkHelperBinary = xdiBinary
 
-const checkRunLimit = 25 * time.Minute
+const (
+	checkRunLimit          = 30 * time.Minute
+	checkProbeWorkers      = 6
+	checkStartupWorkers    = 4
+	checkMeasureWorkers    = 8
+	checkBackendReadyLimit = 15 * time.Second
+	checkFinalReportGrace  = 8 * time.Second
+)
 
 type checkHelperConfig struct {
 	Mode     string          `json:"mode"`
@@ -57,7 +65,16 @@ func checkHelper(ctx context.Context, c checkHelperConfig, event func(checkEvent
 		return err
 	}
 	cmd := exec.CommandContext(ctx, checkHelperBinary, "mekrov-measure")
-	cmd.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGTERM}
+	// A private process group ensures cancellation also stops any helper
+	// descendants retaining its stdout; never signal an existing service.
+	cmd.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGTERM, Setpgid: true}
+	cmd.Cancel = func() error {
+		err := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		if errors.Is(err, syscall.ESRCH) {
+			return os.ErrProcessDone
+		}
+		return err
+	}
 	cmd.Stdin = bytes.NewReader(append(data, '\n'))
 	cmd.Stderr = io.Discard
 	pipe, err := cmd.StdoutPipe()
@@ -67,6 +84,11 @@ func checkHelper(ctx context.Context, c checkHelperConfig, event func(checkEvent
 	if err = cmd.Start(); err != nil {
 		return err
 	}
+	// CommandContext kills the immediate child, but an inherited stdout FD
+	// can otherwise keep Scanner blocked after cancellation. Explicitly
+	// close our pipe on cancellation so temporary test cleanup is bounded.
+	stopPipe := context.AfterFunc(ctx, func() { _ = pipe.Close() })
+	defer stopPipe()
 	scan := bufio.NewScanner(pipe)
 	scan.Buffer(make([]byte, 4096), 64<<10)
 	var parseErr error
@@ -89,6 +111,9 @@ func checkHelper(ctx context.Context, c checkHelperConfig, event func(checkEvent
 		_ = cmd.Process.Kill()
 	}
 	wait := cmd.Wait()
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
 	if parseErr != nil {
 		return parseErr
 	}
@@ -116,45 +141,118 @@ func checkProbe(ctx context.Context, p connectionPlan, c connectionCase) bool {
 	err := checkHelper(pctx, cfg, func(e checkEvent) { ready = e.Type == "ready" || e.Type == "result" && e.Status == "ok" })
 	return err == nil && ready
 }
+
+// A successful probe is evidence for only its own transport. Waiting for the
+// first successful route used to start EVERY test while Kharej was still
+// starting other engines. Accumulate per-case readiness until all are ready
+// or the existing rendezvous deadline expires; preserve partial evidence.
 func checkWaitPeerRoutes(ctx context.Context, p connectionPlan, progress ...func(int, int, time.Duration)) []string {
+	return checkWaitPeerRoutesWithProbe(ctx, p, checkProbe, time.Second, progress...)
+}
+
+func checkWaitPeerRoutesWithProbe(ctx context.Context, p connectionPlan, probe func(context.Context, connectionPlan, connectionCase) bool, interval time.Duration, progress ...func(int, int, time.Duration)) []string {
 	start := time.Now()
 	attempts := 0
-	for ctx.Err() == nil {
-		var wg sync.WaitGroup
-		ready := make(chan string, len(p.Cases))
+	verified := make(map[string]bool, len(p.Cases))
+	for ctx.Err() == nil && len(verified) < len(p.Cases) {
+		jobs := make(chan connectionCase, len(p.Cases))
+		type probeResult struct {
+			id string
+			ok bool
+		}
+		results := make(chan probeResult, len(p.Cases))
 		for _, id := range p.Cases {
-			c, _, _ := connectionCaseByID(id)
+			if !verified[id] {
+				c, _, _ := connectionCaseByID(id)
+				jobs <- c
+			}
+		}
+		close(jobs)
+		var wg sync.WaitGroup
+		workers := min(checkProbeWorkers, len(jobs))
+		for i := 0; i < workers; i++ {
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
-				if checkProbe(ctx, p, c) {
-					ready <- c.ID
+				for c := range jobs {
+					if ctx.Err() != nil {
+						return
+					}
+					results <- probeResult{c.ID, probe(ctx, p, c)}
 				}
 			}()
 		}
 		wg.Wait()
-		close(ready)
-		var ids []string
-		for id := range ready {
-			ids = append(ids, id)
+		close(results)
+		for result := range results {
+			attempts++
+			if result.ok {
+				verified[result.id] = true
+			}
 		}
-		attempts += len(p.Cases)
 		if len(progress) > 0 && progress[0] != nil {
-			progress[0](attempts, len(ids), time.Since(start))
+			progress[0](attempts, len(verified), time.Since(start))
 		}
-		if len(ids) > 0 {
-			return ids
+		if len(verified) == len(p.Cases) {
+			break
 		}
 		select {
 		case <-ctx.Done():
-		case <-time.After(time.Second):
+		case <-time.After(interval):
 		}
 	}
-	return nil
+	var ids []string
+	for _, id := range p.Cases {
+		if verified[id] {
+			ids = append(ids, id)
+		}
+	}
+	return ids
 }
+
 func checkWaitPeer(ctx context.Context, p connectionPlan) bool {
 	return len(checkWaitPeerRoutes(ctx, p)) > 0
 }
+
+// Once genuine stability evidence is complete, failed temporary engines
+// need not keep reconnecting throughout a throughput sample. Keep anything
+// that carried replies (including unstable report paths). Only retire
+// zero-echo failed cases when a TCP speed candidate is actually available.
+func checkRetiredSpeedCases(r connectionBoardReport) []string {
+	hasSpeed := false
+	for _, row := range r.Rows {
+		if row.Phase == "speed-queued" || strings.HasPrefix(row.Phase, "speed-") || row.Phase == "speed" || (r.Final && !checkUDP(row) && row.Total > 0 && row.OK == row.Total) {
+			hasSpeed = true
+			break
+		}
+	}
+	if !hasSpeed {
+		return nil
+	}
+	var ids []string
+	for _, row := range r.Rows {
+		if row.OK == 0 && (row.Status == "down" || row.Status == "skipped") {
+			ids = append(ids, row.ID)
+		}
+	}
+	return ids
+}
+
+// Instances is only this invocation's in-memory temporary registry.
+// Retain a failed cleanup for a final retry instead of losing ownership.
+func closeRetiredCheckInstances(instances map[string]*connectionInstance, ids []string) (retErr error) {
+	for _, id := range ids {
+		if inst := instances[id]; inst != nil {
+			if err := inst.close(); err != nil {
+				retErr = errors.Join(retErr, err)
+				continue
+			}
+			delete(instances, id)
+		}
+	}
+	return retErr
+}
+
 func checkReportRoutes(p connectionPlan, r connectionBoardReport, finish bool, preferred ...string) []string {
 	// Use a verified route immediately, before the first timed stability echo.
 	// Prefer TCP report delivery, then a confirmed UDP route. No new public
@@ -167,6 +265,11 @@ func checkReportRoutes(p connectionPlan, r connectionBoardReport, finish bool, p
 		if row.OK > 0 {
 			good[row.ID] = true
 		}
+	}
+	// Only explicitly retired cases are excluded; an unsuccessful
+	// retirement notice must not remove possible report fallback routes.
+	for _, id := range r.Retired {
+		delete(good, id)
 	}
 	// Use xDiRvs only as a last resort for non-measurement reports. During
 	// its bandwidth sample, don't inject the board's own traffic on xDiRvs.
@@ -366,7 +469,7 @@ func checkState(rows []connectionBoardRow, id string, row connectionBoardRow) {
 }
 func checkMergeSpeed(base, newer connectionBoardRow) connectionBoardRow {
 	base.Status, base.Phase, base.Detail = newer.Status, newer.Phase, newer.Detail
-	if base.OK > 0 && base.Status == "down" {
+	if base.OK > 0 && (base.Status == "down" || base.Status == "skipped") {
 		base.Status = "unstable"
 	}
 	if base.Status == "unstable" && base.Total > 0 && base.OK == base.Total {
@@ -409,12 +512,14 @@ func checkMeasure(ctx context.Context, p connectionPlan, c connectionCase, stage
 		if row.OK > 0 {
 			row.Status = "unstable"
 		} else {
-			row.Status = "down"
+			// A failed local helper or cancelled measurement is not a
+			// completed reachability test. DOWN requires a real verdict.
+			row.Status = "skipped"
 		}
 		if err != nil {
-			row.Detail = safeLog(err.Error())
+			row.Detail = "Measurement incomplete: " + safeLog(err.Error())
 		} else {
-			row.Detail = "measurement stopped before a verdict"
+			row.Detail = "Measurement stopped before a verdict"
 		}
 		report(row)
 	}
@@ -708,11 +813,15 @@ func runConnectionTestServer() (retErr error) {
 		fmt.Println()
 	}
 	cw()
-	if len(readyRoutes) == 0 {
+	// Even if no initial route responded, run the real independent
+	// measurement unless the overall test was cancelled. A late peer may
+	// establish during the measurement window. Never synthesize DOWN
+	// for every row merely because the rendezvous probe did not succeed.
+	if ctx.Err() != nil {
 		for _, id := range active {
-			checkState(r.Rows, id, connectionBoardRow{Status: "down", Detail: "No authenticated response from peer"})
+			checkState(r.Rows, id, connectionBoardRow{Status: "skipped", Detail: "Test cancelled before measurement"})
 		}
-		r.Stage = "Peer not reached"
+		r.Stage = "Cancelled before measurement"
 		r.Final = true
 		board.draw(r, true)
 		cleanup()
@@ -725,22 +834,43 @@ func runConnectionTestServer() (retErr error) {
 		total = 300
 	}
 	for _, id := range active {
-		checkState(r.Rows, id, connectionBoardRow{Status: "testing", Phase: "connecting", Total: total})
+		checkState(r.Rows, id, connectionBoardRow{Status: "waiting", Phase: "queued", Total: total})
 	}
 	board.draw(r, true)
-	// Independent echo runs in parallel, exactly as upstream; measured rates
-	// are deliberately scheduled one at a time to avoid self-interference.
+	// Limit concurrent echo workers. Launching all 28 heavyweight helpers
+	// at once can itself compete with the tunnel and other host services.
+	// Each queued case gets its own complete timing budget when launched.
 	type update struct {
 		id   string
 		row  connectionBoardRow
 		done bool
 	}
 	events := make(chan update, 256)
+	jobs := make(chan string, len(active))
+	// Probe-verified routes first, then cases that did not respond during
+	// rendezvous. Those still get their full independent connection test.
+	readySet := make(map[string]bool, len(readyRoutes))
+	for _, id := range readyRoutes {
+		readySet[id] = true
+		jobs <- id
+	}
 	for _, id := range active {
-		c, _, _ := connectionCaseByID(id)
+		if !readySet[id] {
+			jobs <- id
+		}
+	}
+	close(jobs)
+	for i := 0; i < min(checkMeasureWorkers, len(active)); i++ {
 		go func() {
-			v := checkMeasure(ctx, p, c, "stability", func(row connectionBoardRow) { events <- update{c.ID, row, false} })
-			events <- update{c.ID, v, true}
+			for id := range jobs {
+				c, _, _ := connectionCaseByID(id)
+				if ctx.Err() != nil {
+					events <- update{id, connectionBoardRow{ID: id, Status: "skipped", Detail: "Test cancelled before measurement"}, true}
+					continue
+				}
+				v := checkMeasure(ctx, p, c, "stability", func(row connectionBoardRow) { events <- update{c.ID, row, false} })
+				events <- update{c.ID, v, true}
+			}
 		}()
 	}
 	remoteQueue := make(chan connectionBoardReport, 1)
@@ -799,6 +929,28 @@ func runConnectionTestServer() (retErr error) {
 		}
 	}
 	if !p.Gaming {
+		// Tell the foreign process which zero-echo temporary engines are
+		// finished before timing bulk transfers. They are never existing
+		// services. Avoid reconnect storms competing with the measured path.
+		var failed []string
+		for _, id := range checkRetiredSpeedCases(r) {
+			if started[id] != nil {
+				failed = append(failed, id)
+			}
+		}
+		if len(failed) > 0 && ctx.Err() == nil {
+			r.Stage = "Preparing speed test"
+			r.Retired = append([]string(nil), failed...)
+			r.Sequence++
+			remoteDelivery.Lock()
+			delivered := checkNotifyRemote(ctx, p, checkSanitizeReport(r), false, readyRoutes...)
+			remoteDelivery.Unlock()
+			if delivered {
+				retErr = errors.Join(retErr, closeRetiredCheckInstances(started, failed))
+			} else {
+				r.Retired = nil
+			}
+		}
 		for i := range r.Rows {
 			if ctx.Err() != nil {
 				break
@@ -848,8 +1000,11 @@ func runConnectionTestServer() (retErr error) {
 		r.Rows[i].TestedPort = checkTestedPort(p, c)
 		if r.Rows[i].Status == "testing" || r.Rows[i].Status == "waiting" || r.Rows[i].Status == "starting" {
 			r.Rows[i].Status = "skipped"
+			if r.Rows[i].OK > 0 {
+				r.Rows[i].Status = "unstable"
+			}
 			r.Rows[i].Phase = ""
-			r.Rows[i].Detail = "Test deadline or cancellation"
+			r.Rows[i].Detail = "Test deadline or cancellation; measurement incomplete"
 		}
 	}
 	r.Stage = "Final result"
@@ -860,11 +1015,16 @@ func runConnectionTestServer() (retErr error) {
 	stopRemote()
 	<-remoteDone
 	if ctx.Err() == nil {
-		if !checkNotifyRemote(ctx, p, r, false, readyRoutes...) {
+		delivered := checkNotifyRemote(ctx, p, r, false, readyRoutes...)
+		if !delivered {
 			text("  Foreign result delivery not acknowledged.", "gold")
 		}
 		if !checkNotifyRemote(ctx, p, r, true, readyRoutes...) {
-			text("  Stop foreign test with Ctrl+C.", "gold")
+			if delivered {
+				text("  Finish ACK missing; foreign stops after its verified final report.", "gold")
+			} else {
+				text("  Stop foreign test with Ctrl+C if still waiting.", "gold")
+			}
 		}
 	}
 	cleanup()
@@ -899,7 +1059,7 @@ func runConnectionTestClient() (retErr error) {
 	prev := log.Writer()
 	log.SetOutput(io.Discard)
 	defer log.SetOutput(prev)
-	var started []*connectionInstance
+	started := map[string]*connectionInstance{}
 	var wg sync.WaitGroup
 	var cleanupOnce sync.Once
 	cleanup := func() {
@@ -936,19 +1096,33 @@ func runConnectionTestClient() (retErr error) {
 	}
 	localFailures := map[string]string{}
 	finish := make(chan struct{}, 1)
+	// Run independent startup jobs in a bounded pool; a slow backend must
+	// not consume the connection budget of every case that follows it.
+	type startupResult struct {
+		id   string
+		inst *connectionInstance
+		err  error
+	}
+	startCases := make(chan string, len(p.Cases))
+	startResults := make(chan startupResult, len(p.Cases))
 	for _, id := range p.Cases {
+		startCases <- id
+	}
+	close(startCases)
+	var xdiStartMu sync.Mutex
+	startOne := func(id string) startupResult {
 		if ctx.Err() != nil {
-			break
+			return startupResult{id: id, err: ctx.Err()}
 		}
 		c, _, _ := connectionCaseByID(id)
 		_, _, target := connectionPorts(p, c)
 		cfg := checkHelperConfigFor(p, c, target, "serve")
 		bctx, bcancel := context.WithCancel(ctx)
-		defer bcancel()
 		ready := make(chan error, 1)
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
+			defer bcancel()
 			var once sync.Once
 			e := checkHelper(bctx, cfg, func(v checkEvent) {
 				switch v.Type {
@@ -972,32 +1146,50 @@ func runConnectionTestClient() (retErr error) {
 				ready <- e
 			})
 		}()
+		timer := time.NewTimer(checkBackendReadyLimit)
+		defer timer.Stop()
 		select {
 		case e := <-ready:
 			if e != nil {
 				bcancel()
-				localFailures[id] = checkBoundDetail(e.Error())
-				checkState(r.Rows, id, connectionBoardRow{Status: "skipped", Detail: localFailures[id]})
-				continue
+				return startupResult{id: id, err: fmt.Errorf("measurement backend startup: %w", e)}
 			}
-		case <-time.After(5 * time.Second):
+		case <-timer.C:
 			bcancel()
-			localFailures[id] = "Measurement backend timed out"
-			checkState(r.Rows, id, connectionBoardRow{Status: "skipped", Detail: localFailures[id]})
-			continue
+			return startupResult{id: id, err: errors.New("measurement backend did not become ready within 15s")}
 		case <-ctx.Done():
 			bcancel()
-			return ctx.Err()
+			return startupResult{id: id, err: ctx.Err()}
+		}
+		// xDiRvs invokes the shared local service manager; keep these two
+		// optional starts serialized even while independent adapters start.
+		if c.XDI {
+			xdiStartMu.Lock()
+			defer xdiStartMu.Unlock()
 		}
 		inst, e := startConnectionInstance(ctx, p, c, "client", "", "")
 		if e != nil {
 			bcancel()
-			localFailures[id] = checkBoundDetail(e.Error())
-			checkState(r.Rows, id, connectionBoardRow{Status: "skipped", Detail: localFailures[id]})
-			continue
+			return startupResult{id: id, err: fmt.Errorf("temporary transport startup: %w", e)}
 		}
-		started = append(started, inst)
-		checkState(r.Rows, id, connectionBoardRow{Status: "ready"})
+		return startupResult{id: id, inst: inst}
+	}
+	for i := 0; i < min(checkStartupWorkers, len(p.Cases)); i++ {
+		go func() {
+			for id := range startCases {
+				startResults <- startOne(id)
+			}
+		}()
+	}
+	for range p.Cases {
+		v := <-startResults
+		if v.err != nil {
+			localFailures[v.id] = checkBoundDetail(v.err.Error())
+			checkState(r.Rows, v.id, connectionBoardRow{Status: "skipped", Detail: localFailures[v.id]})
+		} else {
+			started[v.id] = v.inst
+			checkState(r.Rows, v.id, connectionBoardRow{Status: "ready"})
+		}
 		board.draw(r, false)
 	}
 	if len(started) == 0 {
@@ -1010,9 +1202,23 @@ func runConnectionTestClient() (retErr error) {
 	}
 	r.Stage = "Waiting for Iran results"
 	board.draw(r, true)
-	initialReport := time.NewTimer(4 * time.Minute)
+	// A route may be established late in a later queued measurement
+	// group. Account for the rendezvous plus every initial connect window
+	// before declaring report delivery unavailable (max 9 minutes).
+	groups := (len(p.Cases) + checkMeasureWorkers - 1) / checkMeasureWorkers
+	initialReport := time.NewTimer(5*time.Minute + time.Duration(groups)*time.Minute)
 	defer initialReport.Stop()
 	initialDeadline := initialReport.C
+	// A complete authenticated final report is already a terminal result.
+	// Give the independent FINISH handshake time to arrive, but never
+	// strand the foreign menu if that final acknowledgement is lost.
+	var finalTimer *time.Timer
+	var finalDeadline <-chan time.Time
+	defer func() {
+		if finalTimer != nil {
+			finalTimer.Stop()
+		}
+	}()
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
 	accept := func(incoming connectionBoardReport) {
@@ -1026,6 +1232,9 @@ func runConnectionTestClient() (retErr error) {
 				incoming.Rows[i].Phase = ""
 			}
 		}
+		if !p.Gaming && !incoming.Final && (incoming.Stage == "Preparing speed test" || strings.HasPrefix(incoming.Stage, "Speed test")) {
+			retErr = errors.Join(retErr, closeRetiredCheckInstances(started, incoming.Retired))
+		}
 		r = incoming
 	}
 	for {
@@ -1035,6 +1244,14 @@ func runConnectionTestClient() (retErr error) {
 			initialDeadline = nil
 			initialReport.Stop()
 			board.draw(r, r.Final)
+			if r.Final && finalTimer == nil {
+				finalTimer = time.NewTimer(checkFinalReportGrace)
+				finalDeadline = finalTimer.C
+			}
+		case <-finalDeadline:
+			cleanup()
+			checkDetails(r.Rows)
+			return nil
 		case <-initialDeadline:
 			for i := range r.Rows {
 				if r.Rows[i].Status != "skipped" {
@@ -1076,6 +1293,10 @@ func runConnectionTestClient() (retErr error) {
 				r.Final = true
 			}
 			board.draw(r, true)
+			if finalTimer != nil {
+				cleanup()
+				checkDetails(r.Rows)
+			}
 			return nil
 		}
 	}
@@ -1085,6 +1306,7 @@ func validCheckReport(p connectionPlan, r connectionBoardReport) bool {
 		return false
 	}
 	seen := map[string]bool{}
+	failed := map[string]bool{}
 	selected := map[string]bool{}
 	for _, id := range p.Cases {
 		selected[id] = true
@@ -1094,10 +1316,36 @@ func validCheckReport(p connectionPlan, r connectionBoardReport) bool {
 		if !ok || seen[row.ID] || (!selected[row.ID] && row.Status != "skipped") || len(row.Detail) > 1024 || row.OK < 0 || row.Tried < row.OK || row.Total < row.Tried || row.Total > 300 {
 			return false
 		}
+		switch row.Status {
+		case "ok", "down", "unstable", "skipped":
+		case "waiting", "ready", "starting", "testing":
+			if r.Final {
+				return false
+			}
+		default:
+			return false
+		}
 		if row.Status == "ok" && checkVerifyVerdict(p, c, row).Status != "ok" {
 			return false
 		}
 		seen[row.ID] = true
+		if row.OK == 0 && (row.Status == "down" || row.Status == "skipped") {
+			failed[row.ID] = true
+		}
+	}
+	retired := map[string]bool{}
+	for _, id := range r.Retired {
+		if p.Gaming || !selected[id] || !failed[id] || retired[id] {
+			return false
+		}
+		retired[id] = true
+	}
+	if r.Final {
+		for _, id := range p.Cases {
+			if !seen[id] {
+				return false
+			}
+		}
 	}
 	return true
 }

@@ -107,3 +107,15 @@ PY
  stop_daemons
  rm -f "$work/server.sock" "$work/client.sock"
 done
+
+# Run the additional actual Connection Test authentication gate inside the
+# already-disposable namespace used by the existing CI workflow. Limit this
+# automatic gate to probes; the full raw 60-echo/speed fixture is separate.
+if [[ -d "$fixtures/xdi-tcp" && -d "$fixtures/xdi-udp" ]]; then
+ [[ -x "$(dirname "$bin")/mekrov-xdirvs-test" ]] || { echo "Missing real measurement helper for raw gate"; exit 1; }
+ stop_daemons
+ if [[ -n $backend_pid ]]; then kill -TERM "$backend_pid" 2>/dev/null || true; wait "$backend_pid" 2>/dev/null || true; backend_pid=; fi
+ ip netns delete option9-iran 2>/dev/null || true
+ ip netns delete option9-kharej 2>/dev/null || true
+ "$(dirname "$0")/test_raw_connection_measure.sh" "$bin" "$2" "$fixtures" "$(dirname "$bin")/mekrov-xdirvs-test" probe-only
+fi

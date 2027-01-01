@@ -3,13 +3,21 @@
 package main
 
 import (
+	"bufio"
+	"context"
 	"encoding/binary"
 	"encoding/hex"
 	"fmt"
+	"io"
 	"net"
 	"net/netip"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 func reserveCheckPort(t *testing.T) (net.Listener, net.PacketConn, int) {
@@ -196,4 +204,158 @@ func TestCheckPortEntryPointAndMobile(t *testing.T) {
 			t.Fatalf("width %d lost evidence: %s", w, s)
 		}
 	}
+}
+
+func TestCheckPortRealSocketOwner(t *testing.T) {
+	tcp, udp, port := reserveCheckPort(t)
+	defer tcp.Close()
+	defer udp.Close()
+	r := localPortSnapshot(port)
+	for _, table := range []portProtocolCheck{r.tcp, r.udp} {
+		found := false
+		for _, b := range table.bindings {
+			for _, o := range r.owners[b.inode] {
+				if o.pid == os.Getpid() && o.name != "" && o.executable != "" {
+					found = true
+				}
+			}
+		}
+		if !found {
+			t.Fatalf("real process ownership missing: %+v %+v", table, r.owners)
+		}
+	}
+	var lines []string
+	for _, l := range portCheckLines(r, 80) {
+		lines = append(lines, l.styled)
+	}
+	if !strings.Contains(strings.Join(lines, " "), fmt.Sprintf("PID %d", os.Getpid())) {
+		t.Fatal(lines)
+	}
+}
+
+func TestCheckPortOwnerSharedInodeAndUnit(t *testing.T) {
+	root := t.TempDir()
+	for _, pid := range []int{101, 202} {
+		base := filepath.Join(root, fmt.Sprint(pid))
+		if err := os.MkdirAll(filepath.Join(base, "fd"), 0700); err != nil {
+			t.Fatal(err)
+		}
+		for _, n := range []string{"3", "4"} {
+			if err := os.Symlink("socket:[12345]", filepath.Join(base, "fd", n)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := os.WriteFile(filepath.Join(base, "comm"), []byte("mekrov\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(base, "cgroup"), []byte("0::/system.slice/mekrov@alpha.service\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink("/usr/local/bin/mekrov", filepath.Join(base, "exe")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	owners, incomplete := lookupPortOwners(root, map[uint64]bool{12345: true, 99999: true})
+	if incomplete || len(owners[12345]) != 2 || len(owners[99999]) != 0 || owners[12345][0].pid != 101 || owners[12345][1].unit != "mekrov@alpha.service" {
+		t.Fatal(owners, incomplete)
+	}
+	r := localPortCheck{port: 2053, tcp: portProtocolCheck{bindings: []portBinding{{local: netip.MustParseAddrPort("0.0.0.0:2053"), state: "0A", inode: 12345}}}, owners: owners}
+	for w := 24; w <= 80; w++ {
+		var lines []string
+		for _, l := range portCheckLines(r, w) {
+			if l.width > w {
+				t.Fatalf("overflow %d: %+v", w, l)
+			}
+			lines = append(lines, l.styled)
+		}
+		if !strings.Contains(strings.Join(lines, " "), "PID 101") || !strings.Contains(strings.Join(lines, " "), "PID 202") {
+			t.Fatal(lines)
+		}
+	}
+}
+
+func TestCheckPortRealTCPConnectedWithoutListener(t *testing.T) {
+	l, e := net.Listen("tcp4", "127.0.0.1:0")
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer l.Close()
+	c, e := net.Dial("tcp4", l.Addr().String())
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer c.Close()
+	s, e := l.Accept()
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer s.Close()
+	port := c.LocalAddr().(*net.TCPAddr).Port
+	r := localPortSnapshot(port)
+	if len(r.tcp.bindings) != 0 || len(r.tcp.connections) == 0 {
+		t.Fatalf("non-listening TCP socket not distinguished: %+v", r.tcp)
+	}
+	if state, _ := portCheckStatus(r.tcp, true); state != "NO LISTENER (TCP IN USE)" {
+		t.Fatal(state)
+	}
+	found := false
+	for _, b := range r.tcp.connections {
+		for _, o := range r.owners[b.inode] {
+			if o.pid == os.Getpid() {
+				found = true
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("connected port owner missing: %+v", r)
+	}
+}
+
+func TestCheckPortChildHelper(t *testing.T) {
+	if os.Getenv("MEKROV_PORT_CHILD") != "1" {
+		t.Skip("child socket fixture")
+	}
+	l, e := net.Listen("tcp4", "127.0.0.1:0")
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer l.Close()
+	fmt.Println(l.Addr().(*net.TCPAddr).Port)
+	_, _ = io.Copy(io.Discard, os.Stdin)
+}
+
+func TestCheckPortActualDifferentProcess(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestCheckPortChildHelper$")
+	cmd.Env = append(os.Environ(), "MEKROV_PORT_CHILD=1")
+	in, e := cmd.StdinPipe()
+	if e != nil {
+		t.Fatal(e)
+	}
+	out, e := cmd.StdoutPipe()
+	if e != nil {
+		t.Fatal(e)
+	}
+	if e = cmd.Start(); e != nil {
+		t.Fatal(e)
+	}
+	defer func() { in.Close(); _ = cmd.Wait() }()
+	line, e := bufio.NewReader(out).ReadString('\n')
+	if e != nil {
+		t.Fatal(e)
+	}
+	port, e := strconv.Atoi(strings.TrimSpace(line))
+	if e != nil {
+		t.Fatal(e, line)
+	}
+	r := localPortSnapshot(port)
+	for _, b := range r.tcp.bindings {
+		for _, o := range r.owners[b.inode] {
+			if o.pid == cmd.Process.Pid && o.pid != os.Getpid() {
+				return
+			}
+		}
+	}
+	t.Fatalf("actual child PID %d was not attributed: %+v", cmd.Process.Pid, r.owners)
 }

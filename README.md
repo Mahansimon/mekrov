@@ -14,22 +14,24 @@ Linux x86_64 (amd64) or aarch64 (ARM64) · systemd. Check your server with `unam
 
 **Online · x86_64**
 ```bash
-curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https://github.com/Mahansimon/mekrov/releases/download/v0.2.24/Mekrov-0.2.24.sh -o mekrov.sh && echo '781f0fc88f5a33be325b109884dd61a59311192f36cbc729c2d0fddd0086688e  mekrov.sh' | sha256sum -c - && sudo bash mekrov.sh
+curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https://github.com/Mahansimon/mekrov/releases/download/v0.2.25/Mekrov-0.2.25.sh -o mekrov.sh && echo '1038bca63e11de0f44905c64142e5e28ac854c2c72ab4d21c5525f142098d899  mekrov.sh' | sha256sum -c - && sudo bash mekrov.sh
 ```
 
 **Online · ARM64**
 ```bash
-curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https://github.com/Mahansimon/mekrov/releases/download/v0.2.24/Mekrov-0.2.24-arm64.sh -o mekrov.sh && echo '702bf9645bcf249e42a90d1ac1a9aca767fafb2666fab917bf5dbf94c111171a  mekrov.sh' | sha256sum -c - && sudo bash mekrov.sh
+curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https://github.com/Mahansimon/mekrov/releases/download/v0.2.25/Mekrov-0.2.25-arm64.sh -o mekrov.sh && echo 'bf057d6a52ec54c34d6965322131281852812d81d8ced119cee3eddbf84ff565  mekrov.sh' | sha256sum -c - && sudo bash mekrov.sh
 ```
 
 **Offline:** download one matching file, transfer it to the server and run:
 
-- x86_64: [Mekrov-0.2.24.sh](https://github.com/Mahansimon/mekrov/releases/download/v0.2.24/Mekrov-0.2.24.sh) — `sudo bash Mekrov-0.2.24.sh`
-- ARM64: [Mekrov-0.2.24-arm64.sh](https://github.com/Mahansimon/mekrov/releases/download/v0.2.24/Mekrov-0.2.24-arm64.sh) — `sudo bash Mekrov-0.2.24-arm64.sh`
+- x86_64: [Mekrov-0.2.25.sh](https://github.com/Mahansimon/mekrov/releases/download/v0.2.25/Mekrov-0.2.25.sh) — `sudo bash Mekrov-0.2.25.sh`
+- ARM64: [Mekrov-0.2.25-arm64.sh](https://github.com/Mahansimon/mekrov/releases/download/v0.2.25/Mekrov-0.2.25-arm64.sh) — `sudo bash Mekrov-0.2.25-arm64.sh`
 
 All components are bundled; installation requires no network download on a Linux host with the standard system utilities and systemd. 32-bit ARM is not supported.
 
 To open Mekrov again: `sudo mekrov`.
+
+**0.2.25:** Connection Test readiness per path, bounded startup and measurement, verified final reports and true reply/speed results. Check Port shows owning PID, executable and systemd unit; exact host and control port are displayed. [Review](docs/REVIEW-0225-CONNECTION.md).
 
 **0.2.24:** Connection Test distinguishes 28 supported carrier/forwarding modes by TCP or UDP, offers an exact free control port, verifies complete echo/speed evidence and bounds report delivery. Home shows FRP/xDiRvs statuses; Check Port (15), Manage TUN (7 → 3), and native Benchmark lane recovery/partial measurements. Test paths do not certify public ingress or a real application backend. [Review](docs/REVIEW-0224-CONNECTION.md).
 

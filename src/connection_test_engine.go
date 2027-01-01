@@ -246,9 +246,14 @@ func connectionCoreConfig(p connectionPlan, c connectionCase, role, key, noise s
 	if ip := net.ParseIP(p.Host); ip != nil && ip.To4() == nil {
 		bind = "::"
 	}
+	// The measurement component climbs to 64 concurrent TCP streams.
+	// A fixed 64-slot ceiling rejected the last stage while prior streams
+	// were being reclaimed (and while control reports were in flight),
+	// capping the observed rate inside the test itself. Reserve headroom
+	// only in disposable tests; no production capacity changes.
 	streams := 64
-	if c.Transport == "mekrov-tcp" {
-		streams = 128
+	if c.Protocol == "tcp" {
+		streams = 256
 	}
 	config := Config{Name: p.ID + "-" + c.ID, Role: role, Direction: "reverse", Mode: c.Protocol, Profile: "balanced", Host: p.Host, Endpoints: []Endpoint{{Transport: c.Transport, Address: addrFor(p.Host, ctrl)}}, ListenHost: bind, PublishHost: "127.0.0.1", ServicePort: pub, TargetHost: "127.0.0.1", TargetPort: target, Token: base64.RawURLEncoding.EncodeToString(connectionKey(p, c, "carrier")), CertPEM: p.Cert, KeyPEM: key, NoisePublic: p.Noise, NoisePrivate: noise, MaxStreams: streams, CapacityMode: "fixed", PrivacyPadding: true}
 	if role == "client" {

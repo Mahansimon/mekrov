@@ -15,7 +15,7 @@
 </div>
 
 ```bash
-curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https://github.com/Mahansimon/mekrov/releases/download/v0.2.24/Mekrov-0.2.24.sh -o mekrov.sh && echo '781f0fc88f5a33be325b109884dd61a59311192f36cbc729c2d0fddd0086688e  mekrov.sh' | sha256sum -c - && sudo bash mekrov.sh
+curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https://github.com/Mahansimon/mekrov/releases/download/v0.2.25/Mekrov-0.2.25.sh -o mekrov.sh && echo '1038bca63e11de0f44905c64142e5e28ac854c2c72ab4d21c5525f142098d899  mekrov.sh' | sha256sum -c - && sudo bash mekrov.sh
 ```
 
 <div dir="rtl">
@@ -25,7 +25,7 @@ curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https
 </div>
 
 ```bash
-curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https://github.com/Mahansimon/mekrov/releases/download/v0.2.24/Mekrov-0.2.24-arm64.sh -o mekrov.sh && echo '702bf9645bcf249e42a90d1ac1a9aca767fafb2666fab917bf5dbf94c111171a  mekrov.sh' | sha256sum -c - && sudo bash mekrov.sh
+curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https://github.com/Mahansimon/mekrov/releases/download/v0.2.25/Mekrov-0.2.25-arm64.sh -o mekrov.sh && echo 'bf057d6a52ec54c34d6965322131281852812d81d8ced119cee3eddbf84ff565  mekrov.sh' | sha256sum -c - && sudo bash mekrov.sh
 ```
 
 <div dir="rtl">
@@ -38,8 +38,10 @@ curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https
 
 فقط فایل مناسب معماری سرور را دانلود و منتقل کنید؛ همه اجزا داخل آن هستند و نیازی به دانلود پکیج در زمان نصب نیست.
 
-- [x86_64](https://github.com/Mahansimon/mekrov/releases/download/v0.2.24/Mekrov-0.2.24.sh): `sudo bash Mekrov-0.2.24.sh`
-- [ARM64](https://github.com/Mahansimon/mekrov/releases/download/v0.2.24/Mekrov-0.2.24-arm64.sh): `sudo bash Mekrov-0.2.24-arm64.sh`
+- [x86_64](https://github.com/Mahansimon/mekrov/releases/download/v0.2.25/Mekrov-0.2.25.sh): `sudo bash Mekrov-0.2.25.sh`
+- [ARM64](https://github.com/Mahansimon/mekrov/releases/download/v0.2.25/Mekrov-0.2.25-arm64.sh): `sudo bash Mekrov-0.2.25-arm64.sh`
+
+**۰٫۲٫۲۵:** هماهنگی مستقل مسیرهای تست، اجرای مرحله‌ای، پاسخ واقعی و سرعت اندازه‌گیری‌شده، نمایش مقصد و پورت دقیق؛ Check Port اکنون PID، برنامه و سرویس را هم نشان می‌دهد. [بررسی](docs/REVIEW-0225-CONNECTION.md).
 
 **۰٫۲٫۲۴:** تفکیک ۲۸ حالت آزمون TCP/UDP، انتخاب پورت کنترل دقیقِ آزاد، نتیجه بر اساس شواهد کامل و گزارش محدود و معتبر؛ نمایش FRP و xDiRvs، Check Port (۱۵)، مدیریت TUN (۷ ← ۳) و رفع ایراد بنچمارک. تست موقت تضمین مسیر عمومی یا بک‌اند واقعی نیست. [بررسی](docs/REVIEW-0224-CONNECTION.md).
 

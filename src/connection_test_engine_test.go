@@ -319,3 +319,22 @@ func TestConnectionAdapterCleanupFailureIsNotHidden(t *testing.T) {
 		t.Fatal("cleanup failure hidden", err)
 	}
 }
+
+func TestCheckTCPMeasurementCapacityHasHeadroom(t *testing.T) {
+	for _, c := range connectionCases {
+		if c.XDI || c.FRP != "" || c.Ethernet {
+			continue
+		}
+		p, m := connectionFixture(t, "127.0.0.1", []string{c.ID})
+		cfg, e := connectionCoreConfig(p, c, "server", m.KeyPEM, m.NoisePrivate)
+		if e != nil {
+			t.Fatal(e)
+		}
+		if c.Protocol == "tcp" && cfg.MaxStreams < 2*64+32 {
+			t.Fatalf("%s speed stage can hit synthetic quota %d", c.ID, cfg.MaxStreams)
+		}
+		if c.Protocol == "udp" && cfg.MaxStreams != 64 {
+			t.Fatalf("%s unexpected UDP test quota %d", c.ID, cfg.MaxStreams)
+		}
+	}
+}

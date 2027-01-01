@@ -10,7 +10,7 @@ import (
 )
 
 func TestCheckBoardFitsMobile(t *testing.T) {
-	rows := []connectionBoardRow{{ID: "mekrov-tcp", Status: "ok", OK: 60, Tried: 60, Total: 60, RTT: 95, DownPeak: 121.7, UpPeak: 16.1}, {ID: "xdi-rvs", Status: "testing", Tried: 18, Total: 60}, {ID: "mekrov-ethernet", Status: "skipped", Detail: "no raw socket"}, {ID: "quic-datagram", Status: "unstable", OK: 299, Tried: 300, Total: 300, Loss: 0.3, Jitter: 10}}
+	rows := []connectionBoardRow{{ID: "mekrov-tcp", Status: "ok", OK: 60, Tried: 60, Total: 60, RTT: 95, DownPeak: 121.7, UpPeak: 16.1}, {ID: "xdi-rvs", Status: "testing", Tried: 18, OK: 17, Total: 60}, {ID: "mekrov-ethernet", Status: "skipped", Detail: "no raw socket"}, {ID: "quic-datagram", Status: "unstable", OK: 299, Tried: 300, Total: 300, Loss: 0.3, Jitter: 10}}
 	for w := 24; w <= 80; w++ {
 		for _, gaming := range []bool{false, true} {
 			for _, line := range checkBoardLines(rows, w, gaming, false) {
@@ -20,7 +20,7 @@ func TestCheckBoardFitsMobile(t *testing.T) {
 			}
 		}
 	}
-	if got := strings.Join(checkBoardLines(rows, 80, false, false), "\n"); !strings.Contains(got, "121.7") || !strings.Contains(got, "18/60") || strings.Contains(got, "no raw socket") {
+	if got := strings.Join(checkBoardLines(rows, 80, false, false), "\n"); !strings.Contains(got, "121.7") || !strings.Contains(got, "17/60") || strings.Contains(got, "no raw socket") {
 		t.Fatal(got)
 	}
 }
@@ -111,7 +111,7 @@ func TestCheckBoardEverySelectedRowOnNormalMobile(t *testing.T) {
 				t.Errorf("width %d wrapped line: %s", w, line)
 			}
 		}
-		if !strings.Contains(s, "0/60") || !strings.Contains(s, "18/60") || !strings.Contains(s, "60/60") || !strings.Contains(s, "▱") {
+		if !strings.Contains(s, "0/60") || !strings.Contains(s, "17/60") || !strings.Contains(s, "60/60") || !strings.Contains(s, "▱") {
 			t.Errorf("width %d missing live evidence: %s", w, s)
 		}
 	}
@@ -286,5 +286,41 @@ func TestCheckBoardDistinguishesUnknownFromMeasuredSubMillisecond(t *testing.T) 
 	r.RTTKnown = true
 	if checkPing(r, 5) != "<1" {
 		t.Fatal("verified sub-ms hidden")
+	}
+}
+
+func TestCheckBoardQueuedAndActualEchoReplies(t *testing.T) {
+	r := connectionBoardRow{ID: "tcp-tls", Status: "waiting", Phase: "queued", Total: 60}
+	if checkStatus(r, 13) != "QUEUED" || checkEchoes(r) != "0/60" {
+		t.Fatal(r)
+	}
+	r.Status = "testing"
+	r.Phase = ""
+	r.Tried = 35
+	r.OK = 2
+	if checkEchoes(r) != "2/60" || !strings.Contains(checkStatus(r, 13), "58%") {
+		t.Fatalf("attempts shown as replies: %s %s", checkEchoes(r), checkStatus(r, 13))
+	}
+}
+
+func TestCheckBoardDoesNotInventMissingSpeedPeak(t *testing.T) {
+	r := connectionBoardRow{ID: "mekrov-tcp", Status: "unstable", Down: 12.3, Up: 8.1}
+	pd, pu, ad, au := checkRates(r)
+	if pd != 0 || pu != 0 || ad != 12.3 || au != 8.1 || !strings.Contains(checkNoSpeedReason(r, false), "Peak unavailable") {
+		t.Fatalf("incorrect measured rates: %v %v %v %v", pd, pu, ad, au)
+	}
+}
+
+func TestCheckBoardExposesActualEndpointAndPortScope(t *testing.T) {
+	p := connectionPlan{Host: "193.0.2.10", Base: 2800, Cases: []string{"frp-quic"}}
+	c, _, _ := connectionCaseByID("frp-quic")
+	v := checkTestedPort(p, c)
+	if !strings.Contains(v, "UDP control 2833") || !strings.Contains(v, "193.0.2.10:2833") {
+		t.Fatal(v)
+	}
+	r := connectionBoardRow{ID: c.ID, Status: "ok", OK: 60, Tried: 60, Total: 60, RTT: 90, RTTKnown: true, Down: 20, Up: 8, DownPeak: 21, UpPeak: 9, TestedPort: v}
+	s := strings.Join(checkVerdictLines([]connectionBoardRow{r}, 80, false, false), " ")
+	if !strings.Contains(s, "other ports may fail") || !strings.Contains(s, "193.0.2.10:2833") {
+		t.Fatal(s)
 	}
 }

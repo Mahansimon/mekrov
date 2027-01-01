@@ -49,4 +49,48 @@ func TestOption9IsolatedFixtureConfigs(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	writeRawConnectionMeasureFixtures(t, dir)
+}
+
+// Generate the same xDiRvs TOML and separate TCP/UDP logical IDs as the
+// Connection Test hook. The fixture executes the engine directly inside
+// disposable namespaces, not as installed systemd services.
+func TestRawConnectionMeasureFixtures(t *testing.T) {
+	dir := os.Getenv("MEKROV_OPTION9_FIXTURE_DIR")
+	if dir == "" {
+		t.Skip("privileged raw connection fixture")
+	}
+	writeRawConnectionMeasureFixtures(t, dir)
+}
+
+func writeRawConnectionMeasureFixtures(t *testing.T, dir string) {
+	t.Helper()
+	for i, mode := range []string{"tcp", "udp"} {
+		path := filepath.Join(dir, "xdi-"+mode)
+		if e := os.MkdirAll(path, 0700); e != nil {
+			t.Fatal(e)
+		}
+		token, e := randomToken()
+		if e != nil {
+			t.Fatal(e)
+		}
+		s := XDIConfig{Name: "raw-measure-" + mode, Role: "server", Host: "192.0.2.10", Control: 19020 + i, Published: 19011, Target: 19012, Protocol: mode, Token: token, PublishHost: "127.0.0.1", TargetHost: "127.0.0.1", Preset: "turbo"}
+		link, e := xdiPair(s)
+		if e != nil {
+			t.Fatal(e)
+		}
+		c, e := parseXDIPair(link)
+		if e != nil {
+			t.Fatal(e)
+		}
+		for _, v := range []XDIConfig{s, c} {
+			config, e := xdiTOML(v)
+			if e != nil {
+				t.Fatal(e)
+			}
+			if e = os.WriteFile(filepath.Join(path, v.Role+".toml"), []byte(config), 0600); e != nil {
+				t.Fatal(e)
+			}
+		}
+	}
 }

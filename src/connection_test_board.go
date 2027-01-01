@@ -41,6 +41,7 @@ type connectionBoardReport struct {
 	Stage    string               `json:"stage"`
 	Final    bool                 `json:"final"`
 	Sequence uint64               `json:"seq,omitempty"`
+	Retired  []string             `json:"retired,omitempty"`
 }
 
 func checkRowName(id string) string {
@@ -62,7 +63,7 @@ func checkTestedPort(p connectionPlan, c connectionCase) string {
 	} else if c.FRP == "quic" || c.FRP == "kcp" || isUDPTransport(c.Transport) {
 		carrier = "UDP"
 	}
-	return fmt.Sprintf("%s control %d; loopback %s %d", carrier, ctrl, strings.ToUpper(c.Protocol), pub)
+	return fmt.Sprintf("%s control %d; target %s; loopback %s %d", carrier, ctrl, addrFor(p.Host, ctrl), strings.ToUpper(c.Protocol), pub)
 }
 func checkCarrierName(c connectionCase) string {
 	if c.XDI {
@@ -177,7 +178,7 @@ func checkStatus(r connectionBoardRow, width int) string {
 			return "↑ SPEED"
 		}
 		return "↑SPD"
-	case "speed-queued":
+	case "queued", "speed-queued":
 		if width >= 6 {
 			return "QUEUED"
 		}
@@ -294,21 +295,16 @@ func checkRates(r connectionBoardRow) (peakDown, peakUp, avgDown, avgUp float64)
 	if checkUDP(r) || (r.Status != "ok" && r.Status != "unstable" && !(r.Status == "testing" && (r.Phase == "speed" || r.Phase == "speed-down" || r.Phase == "speed-up"))) {
 		return
 	}
-	return max(r.DownPeak, r.Down), max(r.UpPeak, r.Up), r.Down, r.Up
+	return r.DownPeak, r.UpPeak, r.Down, r.Up
 }
 
 func checkEchoes(r connectionBoardRow) string {
 	if r.Total <= 0 {
 		return "—"
 	}
-	n := r.OK
-	// Like the original test display, active stability rows show the
-	// attempts so far, not a fictional successful response. The final
-	// verdict shows actual replies, including losses.
-	if r.Status == "testing" && (r.Phase == "" || r.Phase == "connecting") {
-		n = r.Tried
-	}
-	return fmt.Sprintf("%d/%d", n, r.Total)
+	// ECHOES counts verified replies, not attempts. The progress bar
+	// separately reflects Tried/Total, including missing responses.
+	return fmt.Sprintf("%d/%d", r.OK, r.Total)
 }
 
 type checkLiveWidths struct{ name, ping, echo, status, rate int }
@@ -428,7 +424,10 @@ func checkNoSpeedReason(r connectionBoardRow, gaming bool) string {
 	if checkUDP(r) {
 		return "UDP: echo stability only; no bulk speed test"
 	}
-	pd, pu, _, _ := checkRates(r)
+	pd, pu, ad, au := checkRates(r)
+	if ad > 0 && au > 0 && (pd <= 0 || pu <= 0) {
+		return "Peak unavailable; verified average shown"
+	}
 	if pd > 0 && pu > 0 {
 		return ""
 	}
@@ -490,7 +489,7 @@ func checkVerdictLines(rows []connectionBoardRow, width int, gaming, colored boo
 		if gaming {
 			lines = append(lines, format(" ", "PATH", "PING", "ECHOES", []string{"JIT", "WORST", "LOSS"}, "dim", true))
 		} else {
-			lines = append(lines, t("MAX ↓/↑ · AVG ↓/↑ (Mbps)", "dim", false), format(" ", "PATH", "PING", "ECHOES", []string{"MAX↓", "MAX↑", "AVG↓", "AVG↑"}, "dim", true))
+			lines = append(lines, t("MAX ↓/↑ · AVG ↓/↑ (Mbps; Iran-side payload)", "dim", false), format(" ", "PATH", "PING", "ECHOES", []string{"MAX↓", "MAX↑", "AVG↓", "AVG↑"}, "dim", true))
 		}
 	}
 	for i, group := range groups {
@@ -660,7 +659,7 @@ func checkVerdictLines(rows []connectionBoardRow, width int, gaming, colored boo
 	if !gaming {
 		units = "Ping: ms · speed: Mbps · — not measured"
 	}
-	for _, l := range checkWrapNote(units+" · UDP ECHO OK verifies replies only; public ingress and real backend not tested", width-1) {
+	for _, l := range checkWrapNote(units+" · Exact host/port only; other ports may fail. UDP echo only; backend/public ingress untested.", width-1) {
 		lines = append(lines, t(l, "dim", false))
 	}
 	return lines
