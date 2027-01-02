@@ -1,0 +1,61 @@
+/* The login scenery is an original pre-rendered 3D environment. The default
+   is one decoded bitmap + occasional transform/opacity, never a shader loop.
+   Keep the controls on their own opaque surface to avoid full-screen blur. */
+.mountain-login {
+ --login-panel-night:color-mix(in srgb,var(--cave-shadow) 83%,var(--surface-raised));
+ --login-panel-dawn:color-mix(in srgb,var(--surface) 95%,var(--cave-fire));
+ --login-panel:var(--login-panel-night);
+ --login-panel-edge:color-mix(in srgb,var(--cave-fire) 22%,var(--line));
+ min-height:100svh;
+}
+:root[data-theme=dawn] .mountain-login {--login-panel:var(--login-panel-dawn)}
+.mountain-login .premium-cavern .cavern-still-wrap {
+ inset:-2%;transform:translate3d(var(--look-x,0px),var(--look-y,0px),0) scale(1.035);
+ transform-origin:62% 43%;transition:transform 420ms ease-out;
+}
+[dir=rtl] .mountain-login .premium-cavern .cavern-still-wrap {transform-origin:38% 43%}
+.mountain-login .premium-cavern .cavern-still {
+ background-image:url('/scenes/cavern-premium.webp');background-repeat:no-repeat;
+ background-size:cover;background-position:62% 43%;will-change:auto;
+}
+.mountain-login .premium-cavern[data-renderer=fallback][data-entered=true] .cavern-still-wrap {transform:scale(1.14);transition-duration:340ms}
+.mountain-login .premium-cavern .cavern-halo {
+ background:radial-gradient(ellipse at 38% 23%,var(--cave-fire),transparent 16%),radial-gradient(ellipse at 87% 27%,var(--cave-fire),transparent 17%);
+ mix-blend-mode:normal;animation-duration:3.2s;opacity:.035;
+}
+.mountain-login .premium-cavern .cavern-vignette {background:linear-gradient(90deg,color-mix(in srgb,var(--cave-shadow) 76%,transparent),transparent 70%)}
+.mountain-login .login-form-card,.mountain-login .login-top .login-brand,.mountain-login .login-top .login-switches {
+ backdrop-filter:none;-webkit-backdrop-filter:none;background:var(--login-panel);border:1px solid var(--login-panel-edge);
+}
+.mountain-login .login-top .login-brand,.mountain-login .login-top .login-switches {box-shadow:0 6px 20px var(--shadow)}
+.mountain-login .login-form-card {box-shadow:0 18px 48px var(--shadow)}
+.mountain-login .login-position {min-height:100svh;transition-duration:320ms}
+.mountain-login.entering .login-position {transform:translateY(-8px);transition-duration:180ms}
+.mountain-login .login-input input {font-size:17px;min-height:52px;padding-inline:var(--s3)}
+.mountain-login .login-switches button {min-width:44px;min-height:44px}
+.mountain-login .premium-cavern[data-typing=true] .cavern-halo {animation-play-state:paused}
+.mountain-login .premium-cavern .cavern-embers i {inset-inline-start:calc(38% + var(--ember-i)*1.5%);top:24%}
+/* Mobile image is a deliberate portrait crop, so the opening and local
+   torchlight stay in frame above the form rather than becoming a blurred zoom. */
+@media (max-width:680px),(pointer:coarse) {
+ .mountain-login .premium-cavern .cavern-still-wrap {inset:0;transform:none;transition:none}
+ .mountain-login .premium-cavern .cavern-still {background-image:url('/scenes/cavern-premium-mobile.webp');background-position:50% 34%}
+ .mountain-login .premium-cavern .cavern-vignette {background:linear-gradient(0deg,color-mix(in srgb,var(--cave-shadow) 75%,transparent),transparent 67%)}
+ .mountain-login .premium-cavern[data-renderer=fallback][data-entered=true] .cavern-still-wrap {transform:scale(1.035);transition:transform 180ms ease-out}
+ .mountain-login .premium-cavern .cavern-halo {background:radial-gradient(ellipse at 12% 12%,var(--cave-fire),transparent 19%),radial-gradient(ellipse at 90% 15%,var(--cave-fire),transparent 18%);animation-duration:3.5s}
+ .mountain-login .premium-cavern .cavern-embers i {inset-inline-start:calc(12% + var(--ember-i)*2%);top:12%}
+ .mountain-login .login-position {padding-top:120px;padding-bottom:max(var(--s6),env(safe-area-inset-bottom));align-items:end;justify-items:center}
+ .mountain-login .login-form-card {width:100%;margin:0;padding:var(--s5);box-shadow:0 10px 24px var(--shadow)}
+ .mountain-login .login-coordinate {display:none}
+}
+@media (max-height:520px) {
+ .mountain-login .login-position {padding-block:76px var(--s3);align-items:start}
+ .mountain-login .login-form-card {margin-top:0}
+}
+@media (prefers-reduced-motion:reduce) {
+ .mountain-login .premium-cavern .cavern-still-wrap,.mountain-login .premium-cavern[data-renderer=fallback][data-entered=true] .cavern-still-wrap {transform:none;transition:none}
+ .mountain-login .premium-cavern .cavern-halo,.mountain-login .premium-cavern .cavern-embers,.mountain-login .premium-cavern .cavern-error-flash {display:none;animation:none}
+ .mountain-login .login-position {transition:none}
+}
+:root[data-motion=reduced] .mountain-login .premium-cavern .cavern-still-wrap,:root[data-motion=reduced] .mountain-login .premium-cavern[data-renderer=fallback][data-entered=true] .cavern-still-wrap {transform:none;transition:none}
+:root[data-motion=reduced] .mountain-login .login-position {transition:none}

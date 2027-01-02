@@ -4,13 +4,13 @@
 @font-face {font-family:"IBM Plex Mono";src:url("/fonts/IBMPlexMono.woff2") format("woff2");font-weight:400;font-style:normal;font-display:swap}
 :root {
   color-scheme:dark;
-  --bg:#111a24;--nav:#151f29;--surface:#192733;--surface-raised:#21313d;--surface-quiet:#17232e;
-  --text:#f0f3f2;--text-muted:#a2b3bd;--muted:#758b99;--line:#30434d;--shadow:rgba(4,11,17,.24);
-  --amber:#efb76d;--amber-ink:#291d0e;--amber-soft:#3c3128;--pine:#8bd0aa;--pine-soft:#233e35;
-  --red:#f0a08a;--red-soft:#432d2d;--quiet:#8196a6;--quiet-soft:#253540;--info:#a0bfda;--info-soft:#273949;
-  --sky:#172838;--sky-far:#203b4b;--far-peak:#2e4754;--mid-peak:#364a53;--near-peak:#3d5059;
-  --stone:#52636b;--stone-light:#667780;--rock:#293942;--rock-deep:#202e38;--snow:#b3c2c8;
-  --contour:#586a72;--tunnel-dark:#141f27;--path-pine:#8bd0aa;--path-amber:#efb76d;--path-red:#f0a08a;--path-off:#738694;--fire:#ffc980;--glow:#edb369;--moon:#c5d6d7;
+  --bg:#201914;--nav:#231b16;--surface:#2e241d;--surface-raised:#3b3027;--surface-quiet:#271e18;
+  --text:#f8eddf;--text-muted:#d2beaa;--muted:#bca58e;--line:#594635;--shadow:rgba(13,7,3,.32);
+  --amber:#f6bf7d;--amber-ink:#321e0c;--amber-soft:#513822;--pine:#a9d8a1;--pine-soft:#30432c;
+  --red:#f5ae9c;--red-soft:#512e28;--quiet:#ccb69f;--quiet-soft:#41352b;--info:#b5cddd;--info-soft:#353c3e;
+  --sky:#36251e;--sky-far:#63402e;--far-peak:#765643;--mid-peak:#624a38;--near-peak:#544737;
+  --stone:#86725b;--stone-light:#a18a70;--rock:#44362b;--rock-deep:#2e251e;--snow:#e5d4bd;
+  --contour:#91795d;--tunnel-dark:#211912;--path-pine:#a9d8a1;--path-amber:#f6bf7d;--path-red:#f5ae9c;--path-off:#baa38d;--fire:#ffd09a;--glow:#f6b46d;--moon:#f5dfb9;
   --font-display:"Space Grotesk",Vazirmatn,system-ui,sans-serif;--font-body:"Space Grotesk",Vazirmatn,system-ui,sans-serif;--font-fa:Vazirmatn,"Space Grotesk",sans-serif;--font-mono:"IBM Plex Mono",monospace;
   --s0:0;--s1:4px;--s2:8px;--s3:12px;--s4:16px;--s5:20px;--s6:24px;--s7:28px;--s8:32px;--s10:40px;--s11:44px;--s12:48px;--s14:56px;--s16:64px;
   --r-control:10px;--r-card:18px;--r-round:999px;
@@ -19,30 +19,30 @@
 }
 :root[data-theme="dawn"]{
   color-scheme:light;
-  --bg:#ecebe3;--nav:#e2e2d8;--surface:#faf8f1;--surface-raised:#f1eee4;--surface-quiet:#e8e7dd;
-  --text:#263635;--text-muted:#5b6b66;--muted:#667a72;--line:#d3d8ca;--shadow:rgba(63,73,55,.10);
-  --amber:#996021;--amber-ink:#fff8e9;--amber-soft:#f1e4ce;--pine:#347656;--pine-soft:#e0eee0;
-  --red:#a94430;--red-soft:#f5e1d8;--quiet:#647a7a;--quiet-soft:#e2e8e1;--info:#426a82;--info-soft:#deebef;
-  --sky:#e5e9df;--sky-far:#c9d4c9;--far-peak:#aabdaf;--mid-peak:#8b9b89;--near-peak:#74877a;
-  --stone:#778b81;--stone-light:#a8b4a1;--rock:#647b70;--rock-deep:#50675e;--snow:#f4f3e8;
-  --contour:#9aac99;--tunnel-dark:#3a5148;--path-pine:#c9f3c9;--path-amber:#ffcf79;--path-red:#ef9583;--path-off:#b2bdb2;--fire:#ffcb6e;--glow:#e3a65b;--moon:#f8eabd;
+  --bg:#f4e7d5;--nav:#ebd9c3;--surface:#fff8ee;--surface-raised:#f0dfc9;--surface-quiet:#f1e4d3;
+  --text:#37271d;--text-muted:#665043;--muted:#705b4b;--line:#d5bda2;--shadow:rgba(71,39,14,.12);
+  --amber:#8b481c;--amber-ink:#fff8eb;--amber-soft:#f7dfb9;--pine:#38613a;--pine-soft:#e1ead5;
+  --red:#9c3624;--red-soft:#f5dad0;--quiet:#655346;--quiet-soft:#ebdecd;--info:#365971;--info-soft:#e0e8e9;
+  --sky:#f2dfc9;--sky-far:#e6bc98;--far-peak:#c79979;--mid-peak:#a58a69;--near-peak:#8d896b;
+  --stone:#847b67;--stone-light:#ad9b7c;--rock:#807259;--rock-deep:#65513d;--snow:#fff0d9;
+  --contour:#c3a680;--tunnel-dark:#47362a;--path-pine:#dcf4b9;--path-amber:#ffdaa0;--path-red:#ffad98;--path-off:#d7c6ac;--fire:#ffd694;--glow:#d8904d;--moon:#fff2c9;
 }
 :root[dir=rtl]{--font-display:"Space Grotesk",Dastkhat,Vazirmatn,system-ui,sans-serif;--font-body:"Space Grotesk",Dastkhat,Vazirmatn,system-ui,sans-serif;--font-mono:"IBM Plex Mono",Dastkhat,monospace}
 @media(prefers-reduced-motion:reduce){:root{--t-fast:0ms;--t-ui:0ms;--t-panel:0ms;--t-enter:0ms;--t-scene:0ms;--t-stagger:0ms}}
 :root[data-motion=reduced]{--t-fast:0ms;--t-ui:0ms;--t-panel:0ms;--t-enter:0ms;--t-scene:0ms;--t-stagger:0ms}
 :root {
- --cave-rock:#374453;--cave-stone:#78919b;--cave-fire:#ff9f28;--cave-sky:#8bc4ef;--cave-shadow:#0e1828;
- --realm-cloud:#c0d0cf;--realm-forest:#54746b;--realm-soil:#303b40;--realm-deep:#18242b;--realm-granite:#75848a;--realm-cut:#45535a;
- --glass:rgba(19,28,37,.88);--glass-edge:rgba(211,224,219,.13);--login-fog:rgba(13,20,27,.56);
+ --cave-rock:#584332;--cave-stone:#b69a76;--cave-fire:#ffb456;--cave-sky:#f2c69a;--cave-shadow:#211610;
+ --realm-cloud:#e1c9a8;--realm-forest:#718064;--realm-soil:#51402f;--realm-deep:#2d2218;--realm-granite:#9f896d;--realm-cut:#765c41;
+ --glass:rgba(35,25,18,.9);--glass-edge:rgba(247,217,180,.16);--login-fog:rgba(25,15,9,.56);
 }
 :root[data-theme=dawn]{
- --cave-rock:#766e61;--cave-stone:#b2aa90;--cave-fire:#ffc375;--cave-sky:#deece5;--cave-shadow:#51615d;
- --realm-cloud:#f4f3e8;--realm-forest:#709780;--realm-soil:#748a7b;--realm-deep:#506557;--realm-granite:#a2b3a5;--realm-cut:#7e9383;
- --glass:rgba(249,247,239,.91);--glass-edge:rgba(69,91,79,.14);--login-fog:rgba(59,76,69,.28);
+ --cave-rock:#98734e;--cave-stone:#d6b38b;--cave-fire:#ffc375;--cave-sky:#ffe0b9;--cave-shadow:#624934;
+ --realm-cloud:#fff0d8;--realm-forest:#81956e;--realm-soil:#8b775b;--realm-deep:#61513c;--realm-granite:#c5ab86;--realm-cut:#a28b67;
+ --glass:rgba(255,248,238,.93);--glass-edge:rgba(110,77,43,.16);--login-fog:rgba(103,59,27,.28);
 }
 /* Night and dawn atmosphere: translucent materials derived from Mekrov's palette. */
-:root{--panel-glass:rgba(22,34,47,.88);--panel-elevated:rgba(34,49,61,.88);--panel-quiet:rgba(15,26,38,.78);--panel-edge:rgba(183,210,218,.08);--star:#c6d9d4;--horizon-fog:rgba(126,161,173,.16);--focus-halo:rgba(239,183,109,.18);--panel-depth:0 12px 32px rgba(0,0,0,.18),inset 0 1px 0 var(--panel-edge);--nav-glow:0 0 24px rgba(239,183,109,.08)}
-:root[data-theme=dawn]{--panel-glass:rgba(250,248,241,.90);--panel-elevated:rgba(236,235,224,.9);--panel-quiet:rgba(230,232,221,.83);--panel-edge:rgba(42,65,58,.09);--star:#9eaca5;--horizon-fog:rgba(246,247,233,.55);--focus-halo:rgba(153,96,33,.12);--panel-depth:0 12px 32px rgba(54,73,56,.09),inset 0 1px 0 var(--panel-edge);--nav-glow:0 0 24px rgba(153,96,33,.08)}
-/* Final contrast pass: muted text remains legible on raised cards in both themes. */
-:root{--muted:#91a5b0}
-:root[data-theme=dawn]{--muted:#526b61;--amber:#87551d}
+:root{--panel-glass:rgba(46,36,29,.94);--panel-elevated:rgba(59,48,39,.94);--panel-quiet:rgba(35,27,22,.95);--panel-edge:rgba(235,192,145,.13);--star:#f4ddba;--horizon-fog:rgba(227,149,82,.18);--focus-halo:rgba(246,191,125,.18);--panel-depth:0 12px 32px rgba(13,7,3,.25),inset 0 1px 0 var(--panel-edge);--nav-glow:0 0 24px rgba(246,191,125,.12)}
+:root[data-theme=dawn]{--panel-glass:rgba(255,248,238,.95);--panel-elevated:rgba(240,223,201,.95);--panel-quiet:rgba(241,228,211,.95);--panel-edge:rgba(112,69,32,.13);--star:#d8b48f;--horizon-fog:rgba(255,230,190,.48);--focus-halo:rgba(139,72,28,.12);--panel-depth:0 12px 32px rgba(71,39,14,.11),inset 0 1px 0 var(--panel-edge);--nav-glow:0 0 24px rgba(139,72,28,.10)}
+/* Consistent warm sandstone tones with independent semantic status colors. */
+:root{--ember:rgba(246,191,125,.10);--terrain-shade:rgba(44,25,12,.18)}
+:root[data-theme=dawn]{--ember:rgba(139,72,28,.08);--terrain-shade:rgba(171,105,51,.10)}

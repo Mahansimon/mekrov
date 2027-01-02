@@ -32,7 +32,7 @@ export default function App(){
  useEffect(()=>{api("info").then(x=>setSample(x.demo===true)).catch(e=>setServerError(String(e)));const expired=()=>setSignedIn(false);window.addEventListener("mekrov-session-expired",expired);return()=>window.removeEventListener("mekrov-session-expired",expired)},[]);
  const [loading,setLoading]=useState(false);const loadTimer=useRef<number>(0);
  useEffect(()=>()=>clearTimeout(loadTimer.current),[]);
- const openRealm=()=>{setSignedIn(true);if(!reduced){setLoading(true);loadTimer.current=window.setTimeout(()=>setLoading(false),900)}};
+ const openRealm=()=>{setSignedIn(true);if(!reduced&&matchMedia("(min-width: 900px) and (hover: hover) and (pointer: fine)").matches){setLoading(true);loadTimer.current=window.setTimeout(()=>setLoading(false),420)}};
 
  const [route,setRoute]=useState<Route>("overview"),[detail,setDetail]=useState<Tunnel|null>(null),[wizard,setWizard]=useState(false),[palette,setPalette]=useState(false),[query,setQuery]=useState(""),[mobileMore,setMobileMore]=useState(false);
  const [items,setItems]=useState<Tunnel[]>([]);
@@ -49,7 +49,7 @@ export default function App(){
  const create=()=>{setInitialFamily("native");setWizard(true)};
  const createNetwork=()=>{setInitialFamily("tun");setWizard(true)};
 
- useEffect(()=>{document.documentElement.lang=lang;document.documentElement.dir=lang==="fa"?"rtl":"ltr";document.documentElement.dataset.theme=theme;document.documentElement.dataset.motion=reduced?"reduced":"full";try{localStorage.setItem("mekrov.lang",lang);localStorage.setItem("mekrov.theme",theme);localStorage.setItem("mekrov.motion",reduced?"reduced":"full")}catch{}},[lang,theme,reduced]);
+ useEffect(()=>{document.documentElement.lang=lang;document.documentElement.dir=lang==="fa"?"rtl":"ltr";document.documentElement.dataset.theme=theme;document.documentElement.dataset.motion=reduced?"reduced":"full";document.querySelector('meta[name="theme-color"]')?.setAttribute("content",getComputedStyle(document.documentElement).getPropertyValue("--bg").trim());try{localStorage.setItem("mekrov.lang",lang);localStorage.setItem("mekrov.theme",theme);localStorage.setItem("mekrov.motion",reduced?"reduced":"full")}catch{}},[lang,theme,reduced]);
  const go=(r:Route)=>{setRoute(r);setWizard(false);setPalette(false);setMobileMore(false);setDetail(null);window.scrollTo({top:0,behavior:"instant"})};
  useEffect(()=>{function key(e:KeyboardEvent){if(!signedIn)return;if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==="k"){e.preventDefault();setDetail(null);setWizard(false);setMobileMore(false);setQuery("");setPalette(v=>!v)}if(e.key==="Escape"){if(wizard){setWizard(false);return}setPalette(false);setDetail(null);setMobileMore(false)}}window.addEventListener("keydown",key);return ()=>window.removeEventListener("keydown",key)},[signedIn,wizard]);
  if(!signedIn)return <Login lang={lang} theme={theme} reduced={reduced} setLang={setLang} setTheme={setTheme} setReduced={setReduced} onEnter={openRealm} sample={sample} authenticate={async(pw)=>{await api("login",{password:pw})}}/>;
@@ -73,7 +73,7 @@ export default function App(){
    </div>
   </main>
   <nav inert={wizard||undefined} className="bottom-nav" aria-label={t("operate")}>{([["overview","overview"],["tunnels","tunnels"],["test","test"]] as [Route,IconName][]).map(([r,i])=>nav(r,i))}<button className={`nav-link ${["host","networks","port","logs","backup","updates"].includes(route)?"selected":""}`} onClick={()=>setMobileMore(true)}><Icon name="more"/><span>{t("tools")}</span></button>{nav("settings","settings")}</nav>
-  {wizard&&<LiveWizard lang={lang} t={t} host={data.host} initial={initialFamily} close={()=>setWizard(false)} refresh={refresh}/>}
+  {wizard&&<LiveWizard lang={lang} t={t} host={data.host} initial={initialFamily} close={()=>setWizard(false)} refresh={refresh} ids={items.map(x=>x.id)}/>}
   {palette&&<Modal title={t("commands")} onClose={()=>setPalette(false)}><div className="command-list"><label className="search-field"><Icon name="search"/><input autoFocus placeholder={t("searchHint")} value={query} onChange={e=>setQuery(e.target.value)}/></label>{sections.flatMap(s=>s.items).filter(([r])=>t(r==="host"?"hostPage":r).toLowerCase().includes(query.toLowerCase())||r.includes(query.toLowerCase())).map(([r,i])=><button key={r} className="command-row" onClick={()=>go(r)}><Icon name={i}/>{t(r==="host"?"hostPage":r)}<Icon name="arrow" size={17}/></button>)}{items.filter(x=>x.id.toLowerCase().includes(query.toLowerCase())).map(x=><button key={x.id} className="command-row" onClick={()=>{setPalette(false);open(x)}}><Icon name="tunnels"/><span dir="ltr">{x.id}</span><Icon name="arrow" size={17}/></button>)}</div></Modal>}
   {loading&&<RealmLoader label={lang==="fa"?"گشودن گذرگاه…":"Opening the passage…"}/>}
   {mobileMore&&<Modal title={t("tools")} onClose={()=>setMobileMore(false)}><div className="command-list">{(["host","networks","port","logs","backup","updates"] as Route[]).map(r=><button key={r} className="command-row" onClick={()=>go(r)}><Icon name={icons[r]}/>{t(r==="host"?"hostPage":r)}<Icon name="arrow" size={17}/></button>)}</div></Modal>}

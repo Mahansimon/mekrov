@@ -31,6 +31,7 @@ jobs:
           node --version
           npm ci --no-audit --no-fund
           npm run build
+          node --experimental-strip-types --test tests/*.test.mjs
           diff -qr dist ../src/webpanel
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:

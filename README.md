@@ -14,22 +14,26 @@ Linux x86_64 (amd64) or aarch64 (ARM64) · systemd. Check your server with `unam
 
 **Online · x86_64**
 ```bash
-curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https://github.com/Mahansimon/mekrov/releases/download/v0.2.26/Mekrov-0.2.26.sh -o mekrov.sh && echo '854b6f54231680d65b9319c6981319f97714db80ecb1f6d7958724b01871d987  mekrov.sh' | sha256sum -c - && sudo bash mekrov.sh
+curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https://github.com/Mahansimon/mekrov/releases/download/v0.2.27/Mekrov-0.2.27.sh -o mekrov.sh && echo 'e0591a9f9e8d8d44b32c53ad212a0b538f0965287d7fb7235047d14a622a0e8b  mekrov.sh' | sha256sum -c - && sudo bash mekrov.sh
 ```
 
 **Online · ARM64**
 ```bash
-curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https://github.com/Mahansimon/mekrov/releases/download/v0.2.26/Mekrov-0.2.26-arm64.sh -o mekrov.sh && echo 'bdb274798b94d8087c9f9a9f4ccf7f7e20fb307d5f2fdb46570e23f2aed68ec0  mekrov.sh' | sha256sum -c - && sudo bash mekrov.sh
+curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https://github.com/Mahansimon/mekrov/releases/download/v0.2.27/Mekrov-0.2.27-arm64.sh -o mekrov.sh && echo '65b83da77007f6a47aa26a7b62d13b270cb5689e61c97f9265f65a22f2eb47af  mekrov.sh' | sha256sum -c - && sudo bash mekrov.sh
 ```
 
 **Offline:** download one matching file, transfer it to the server and run:
 
-- x86_64: [Mekrov-0.2.25.sh](https://github.com/Mahansimon/mekrov/releases/download/v0.2.26/Mekrov-0.2.26.sh) — `sudo bash Mekrov-0.2.25.sh`
-- ARM64: [Mekrov-0.2.25-arm64.sh](https://github.com/Mahansimon/mekrov/releases/download/v0.2.26/Mekrov-0.2.26-arm64.sh) — `sudo bash Mekrov-0.2.25-arm64.sh`
+- x86_64: [Mekrov-0.2.27.sh](https://github.com/Mahansimon/mekrov/releases/download/v0.2.27/Mekrov-0.2.27.sh) — `sudo bash Mekrov-0.2.27.sh`
+- ARM64: [Mekrov-0.2.27-arm64.sh](https://github.com/Mahansimon/mekrov/releases/download/v0.2.27/Mekrov-0.2.27-arm64.sh) — `sudo bash Mekrov-0.2.27-arm64.sh`
 
 All components are bundled; installation requires no network download on a Linux host with the standard system utilities and systemd. 32-bit ARM is not supported.
 
 To open Mekrov again: `sudo mekrov`.
+
+**0.2.27:** Web panel quality fixes: lightweight high-resolution login, warmer themes, CLI-compatible tunnel-name validation and unified live/final Connection Test cards. [Web panel](docs/WEB-PANEL.md).
+
+**0.2.26:** Optional HTTPS Mountain Realm web panel, managed via CLI option 16.
 
 **0.2.25:** Connection Test readiness per path, bounded startup and measurement, verified final reports and true reply/speed results. Check Port shows owning PID, executable and systemd unit; exact host and control port are displayed. [Review](docs/REVIEW-0225-CONNECTION.md).
 

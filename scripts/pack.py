@@ -3,7 +3,7 @@ import argparse,base64,hashlib,tarfile,io,lzma,struct
 parser=argparse.ArgumentParser(description="Build an offline native Mekrov installer")
 parser.add_argument("--arch",choices=("amd64","arm64"),default="amd64")
 args=parser.parse_args()
-version="0.2.26"
+version="0.2.27"
 uname_arch,elf_machine,suffix={"amd64":("x86_64",62,""),"arm64":("aarch64",183,"-arm64")}[args.arch]
 filename=f"Mekrov-{version}{suffix}.sh"
 p=Path("payload")
