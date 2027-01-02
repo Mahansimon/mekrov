@@ -15,7 +15,7 @@
 </div>
 
 ```bash
-curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https://github.com/Mahansimon/mekrov/releases/download/v0.2.27/Mekrov-0.2.27.sh -o mekrov.sh && echo '799dfdd4ee43ad3c2a18ffc1197947df4538832f1421cf66882c40b35a9783a0  mekrov.sh' | sha256sum -c - && sudo bash mekrov.sh
+curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https://github.com/Mahansimon/mekrov/releases/download/v0.2.28/Mekrov-0.2.28.sh -o mekrov.sh && echo '8eadca2ac31090df8b3abb5d939d27bca72b92486b71fe7afd400ef99f7a358a  mekrov.sh' | sha256sum -c - && sudo bash mekrov.sh
 ```
 
 <div dir="rtl">
@@ -25,7 +25,7 @@ curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https
 </div>
 
 ```bash
-curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https://github.com/Mahansimon/mekrov/releases/download/v0.2.27/Mekrov-0.2.27-arm64.sh -o mekrov.sh && echo 'db0aecfffe1a1716ceb70bca27c2fc282c8d0c7ad195284a645469dfc77c5d1d  mekrov.sh' | sha256sum -c - && sudo bash mekrov.sh
+curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https://github.com/Mahansimon/mekrov/releases/download/v0.2.28/Mekrov-0.2.28-arm64.sh -o mekrov.sh && echo '0f80b8e88f35117e7a6cc622488126fa660565dc2eea89afc8ce4fd920682a26  mekrov.sh' | sha256sum -c - && sudo bash mekrov.sh
 ```
 
 <div dir="rtl">
@@ -38,8 +38,10 @@ curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https
 
 فقط فایل مناسب معماری سرور را دانلود و منتقل کنید؛ همه اجزا داخل آن هستند و نیازی به دانلود پکیج در زمان نصب نیست.
 
-- [x86_64](https://github.com/Mahansimon/mekrov/releases/download/v0.2.27/Mekrov-0.2.27.sh): `sudo bash Mekrov-0.2.27.sh`
-- [ARM64](https://github.com/Mahansimon/mekrov/releases/download/v0.2.27/Mekrov-0.2.27-arm64.sh): `sudo bash Mekrov-0.2.27-arm64.sh`
+- [x86_64](https://github.com/Mahansimon/mekrov/releases/download/v0.2.28/Mekrov-0.2.28.sh): `sudo bash Mekrov-0.2.28.sh`
+- [ARM64](https://github.com/Mahansimon/mekrov/releases/download/v0.2.28/Mekrov-0.2.28-arm64.sh): `sudo bash Mekrov-0.2.28-arm64.sh`
+
+**۰٫۲٫۲۸:** ویزارد متحرک و یکپارچهٔ کوهستان، انتقال پایدار صفحات، مدیریت واکنش‌گرای تانل‌ها و هماهنگی بصری ابزارها. هسته و تنظیمات ترنسپورت بدون تغییر. [بررسی](docs/REVIEW-0228-WEB.md).
 
 **۰٫۲٫۲۷:** ورود متحرک و سبک با غار باکیفیت، حفظ رنگ‌های اصلی، رفع خطای نام تانل و نمایش گذرگاه‌های کوهستان در پیشرفت و نتایج واقعی تست اتصال. [راهنمای پنل](docs/WEB-PANEL.md).
 

@@ -14,22 +14,24 @@ Linux x86_64 (amd64) or aarch64 (ARM64) · systemd. Check your server with `unam
 
 **Online · x86_64**
 ```bash
-curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https://github.com/Mahansimon/mekrov/releases/download/v0.2.27/Mekrov-0.2.27.sh -o mekrov.sh && echo '799dfdd4ee43ad3c2a18ffc1197947df4538832f1421cf66882c40b35a9783a0  mekrov.sh' | sha256sum -c - && sudo bash mekrov.sh
+curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https://github.com/Mahansimon/mekrov/releases/download/v0.2.28/Mekrov-0.2.28.sh -o mekrov.sh && echo '8eadca2ac31090df8b3abb5d939d27bca72b92486b71fe7afd400ef99f7a358a  mekrov.sh' | sha256sum -c - && sudo bash mekrov.sh
 ```
 
 **Online · ARM64**
 ```bash
-curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https://github.com/Mahansimon/mekrov/releases/download/v0.2.27/Mekrov-0.2.27-arm64.sh -o mekrov.sh && echo 'db0aecfffe1a1716ceb70bca27c2fc282c8d0c7ad195284a645469dfc77c5d1d  mekrov.sh' | sha256sum -c - && sudo bash mekrov.sh
+curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https://github.com/Mahansimon/mekrov/releases/download/v0.2.28/Mekrov-0.2.28-arm64.sh -o mekrov.sh && echo '0f80b8e88f35117e7a6cc622488126fa660565dc2eea89afc8ce4fd920682a26  mekrov.sh' | sha256sum -c - && sudo bash mekrov.sh
 ```
 
 **Offline:** download one matching file, transfer it to the server and run:
 
-- x86_64: [Mekrov-0.2.27.sh](https://github.com/Mahansimon/mekrov/releases/download/v0.2.27/Mekrov-0.2.27.sh) — `sudo bash Mekrov-0.2.27.sh`
-- ARM64: [Mekrov-0.2.27-arm64.sh](https://github.com/Mahansimon/mekrov/releases/download/v0.2.27/Mekrov-0.2.27-arm64.sh) — `sudo bash Mekrov-0.2.27-arm64.sh`
+- x86_64: [Mekrov-0.2.28.sh](https://github.com/Mahansimon/mekrov/releases/download/v0.2.28/Mekrov-0.2.28.sh) — `sudo bash Mekrov-0.2.28.sh`
+- ARM64: [Mekrov-0.2.28-arm64.sh](https://github.com/Mahansimon/mekrov/releases/download/v0.2.28/Mekrov-0.2.28-arm64.sh) — `sudo bash Mekrov-0.2.28-arm64.sh`
 
 All components are bundled; installation requires no network download on a Linux host with the standard system utilities and systemd. 32-bit ARM is not supported.
 
 To open Mekrov again: `sudo mekrov`.
+
+**0.2.28:** Animated persistent mountain wizard, stable navigation, responsive tunnel management, coherent live operational pages and accessibility fixes. Core and transport settings unchanged. [Review](docs/REVIEW-0228-WEB.md).
 
 **0.2.27:** Web panel quality fixes: animated, lightweight high-resolution cave login, original themes, CLI-compatible tunnel-name validation and castle-passage Connection Test visualization. [Web panel](docs/WEB-PANEL.md).
 

@@ -1,4 +1,4 @@
-# Optional Mekrov Mountain Web Panel (0.2.27)
+# Optional Mekrov Mountain Web Panel (0.2.28)
 
 This optional service embeds the original React/TypeScript frontend and its locally
 bundled fonts, shaders, SVG and styles. Existing tunnel protocol, encryption,
@@ -35,6 +35,16 @@ with watchtowers and report-driven lantern progress. Actual attempted and
 verified echo counts are distinct, with status groups, latency, loss and measured
 directional rates; missing data remains unmeasured.
 The original backup format excludes xDiRvs.
+
+The 0.2.28 visual revision keeps the existing palette and engine/API. The wizard
+uses one persistent, stage-driven original mountain scene and stable form and
+navigation geometry; its illustrations are configuration previews, not live
+connectivity. All routes have consistent layered scenery, stable page/sheet
+transitions and reduced-motion behavior. Local server and TUN views reuse the
+Mekrov passage motif; logs, port results, backup, updates and settings use the
+same visual system. History charts display only observed samples and keep gaps
+unmeasured. No unsupported multi-server controls or remote measurements are
+invented.
 
 The root panel is intentionally powerful: only the administrator should access
 it. HTTPS, host/origin checks, HttpOnly Secure SameSite=Strict cookie, bounded
