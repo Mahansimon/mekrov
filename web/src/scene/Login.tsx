@@ -7,16 +7,28 @@ type Props={lang:Language;theme:Theme;reduced:boolean;setLang:(v:Language)=>void
 export default function Login({lang,theme,reduced,setLang,setTheme,setReduced,onEnter,authenticate,sample}:Props){
  const [password,setPassword]=useState(""),[visible,setVisible]=useState(false),[spark,setSpark]=useState(-10000),[error,setError]=useState(-10000),[bad,setBad]=useState(false),[entered,setEntered]=useState(false);
  const timer=useRef<number>(0),lastSpark=useRef(0);const [pending,setPending]=useState(false),[failure,setFailure]=useState("");
- const [typing,setTyping]=useState(false),[live3d,setLive3d]=useState(false),[gpuFailed,setGpuFailed]=useState(false),[desktop,setDesktop]=useState(()=>matchMedia("(min-width: 900px) and (hover: hover) and (pointer: fine)").matches);
- useEffect(()=>{const q=matchMedia("(min-width: 900px) and (hover: hover) and (pointer: fine)");const sync=()=>{setDesktop(q.matches);if(!q.matches)setLive3d(false)};q.addEventListener("change",sync);return()=>q.removeEventListener("change",sync)},[]);
- useEffect(()=>{if(reduced)setLive3d(false)},[reduced]);
+ const [typing,setTyping]=useState(false),[live3d,setLive3d]=useState(false),gpuFailed=useRef(false);
+ useEffect(()=>{
+  if(reduced||gpuFailed.current){setLive3d(false);return;}
+  const q=matchMedia("(min-width: 900px) and (hover: hover) and (pointer: fine)");
+  // The original raymarch is never started on touch devices. On a suitable
+  // desktop, defer startup until the first paint and form interaction settle.
+  const allowed=()=>q.matches&&(navigator.hardwareConcurrency||0)>=6&&((navigator as Navigator & {deviceMemory?:number}).deviceMemory??4)>=4;
+  let timer=0,stopped=false;
+  const start=()=>{if(!stopped&&!gpuFailed.current&&allowed()&&!document.hidden&&document.activeElement?.id!=="demo-password")setLive3d(true)};
+  const sync=()=>{window.clearTimeout(timer);if(!allowed()||document.hidden){setLive3d(false);return}timer=window.setTimeout(start,1300)};
+  // Retry when a form that was being typed into loses focus, not on keystrokes.
+  const blur=(e:FocusEvent)=>{if((e.target as HTMLElement|null)?.id==="demo-password")sync()};
+  sync();q.addEventListener("change",sync);document.addEventListener("visibilitychange",sync);document.addEventListener("focusout",blur);
+  return()=>{stopped=true;clearTimeout(timer);q.removeEventListener("change",sync);document.removeEventListener("visibilitychange",sync);document.removeEventListener("focusout",blur)};
+ },[reduced]);
  const fa=lang==="fa",l=(en:string,ir:string)=>fa?ir:en;
  useEffect(()=>()=>clearTimeout(timer.current),[]);
- async function submit(e:React.FormEvent){e.preventDefault();if(entered||pending)return;setPending(true);try{await authenticate(password);setBad(false);setEntered(true);setPassword("");timer.current=window.setTimeout(onEnter,reduced?0:desktop?320:180)}catch(e){setBad(true);setFailure(String(e));setError(performance.now())}finally{setPending(false)}}
+ async function submit(e:React.FormEvent){e.preventDefault();if(entered||pending)return;setPending(true);try{await authenticate(password);setBad(false);setEntered(true);setPassword("");timer.current=window.setTimeout(onEnter,reduced?50:520)}catch(e){setBad(true);setFailure(String(e));setError(performance.now())}finally{setPending(false)}}
 
  return <div className={`mountain-login ${entered?"entering":""}`}>
-  <Cavern theme={theme} reduced={reduced} spark={spark} error={error} entered={entered} typing={typing} live3d={desktop&&live3d} onUnavailable={()=>{setLive3d(false);setGpuFailed(true)}}/>
-  <div className="login-top"><div className="login-brand"><Mark/><span><b>MEKROV</b><small>{l("MOUNTAIN REALM","قلمرو کوهستان")}</small></span></div><div className="login-switches"><button onClick={()=>setLang(fa?"en":"fa")}>{fa?"EN":"فارسی"}</button><button aria-label={l("Switch theme","تغییر پوسته")} onClick={()=>setTheme(theme==="night"?"dawn":"night")}><Icon name={theme==="night"?"sun":"moon"}/></button>{desktop&&!reduced&&<button title={gpuFailed?l("Real-time 3D unavailable on this device","سه‌بعدی زنده روی این دستگاه در دسترس نیست"):l("Optional real-time 3D (uses more power)","سه‌بعدی زنده اختیاری (مصرف بیشتر)")} aria-label={l("Optional real-time 3D","سه‌بعدی زنده اختیاری")} disabled={gpuFailed} aria-pressed={live3d} onClick={()=>setLive3d(v=>!v)}><Icon name="mountain"/></button>}<button aria-label={l("Reduced motion","کاهش حرکت")} aria-pressed={reduced} onClick={()=>setReduced(!reduced)}><Icon name="bolt"/></button></div></div>
+  <Cavern theme={theme} reduced={reduced} spark={spark} error={error} entered={entered} typing={typing} live3d={live3d} onUnavailable={()=>{gpuFailed.current=true;setLive3d(false)}}/>
+  <div className="login-top"><div className="login-brand"><Mark/><span><b>MEKROV</b><small>{l("MOUNTAIN REALM","قلمرو کوهستان")}</small></span></div><div className="login-switches"><button onClick={()=>setLang(fa?"en":"fa")}>{fa?"EN":"فارسی"}</button><button aria-label={l("Switch theme","تغییر پوسته")} onClick={()=>setTheme(theme==="night"?"dawn":"night")}><Icon name={theme==="night"?"sun":"moon"}/></button><button aria-label={l("Reduced motion","کاهش حرکت")} aria-pressed={reduced} onClick={()=>setReduced(!reduced)}><Icon name="bolt"/></button></div></div>
   <div className="login-position">
     <main className="login-form-card">
      <span className="login-kicker"><span className="login-beacon"/>{l("PRIVATE GATEWAY","دروازهٔ خصوصی")}</span>

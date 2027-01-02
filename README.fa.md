@@ -15,7 +15,7 @@
 </div>
 
 ```bash
-curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https://github.com/Mahansimon/mekrov/releases/download/v0.2.27/Mekrov-0.2.27.sh -o mekrov.sh && echo 'e0591a9f9e8d8d44b32c53ad212a0b538f0965287d7fb7235047d14a622a0e8b  mekrov.sh' | sha256sum -c - && sudo bash mekrov.sh
+curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https://github.com/Mahansimon/mekrov/releases/download/v0.2.27/Mekrov-0.2.27.sh -o mekrov.sh && echo 'b5c7f9a04973f2fe03ed56207e7f4fbd4ffa1ed9c55e78bcedc0e8948a1f41fd  mekrov.sh' | sha256sum -c - && sudo bash mekrov.sh
 ```
 
 <div dir="rtl">
@@ -25,7 +25,7 @@ curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https
 </div>
 
 ```bash
-curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https://github.com/Mahansimon/mekrov/releases/download/v0.2.27/Mekrov-0.2.27-arm64.sh -o mekrov.sh && echo '65b83da77007f6a47aa26a7b62d13b270cb5689e61c97f9265f65a22f2eb47af  mekrov.sh' | sha256sum -c - && sudo bash mekrov.sh
+curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https://github.com/Mahansimon/mekrov/releases/download/v0.2.27/Mekrov-0.2.27-arm64.sh -o mekrov.sh && echo '257268b9321a9c4e57ad316c32bcb8f8de0bda0b64c41cad8ae5530ef3cc5f01  mekrov.sh' | sha256sum -c - && sudo bash mekrov.sh
 ```
 
 <div dir="rtl">
@@ -41,7 +41,7 @@ curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 https
 - [x86_64](https://github.com/Mahansimon/mekrov/releases/download/v0.2.27/Mekrov-0.2.27.sh): `sudo bash Mekrov-0.2.27.sh`
 - [ARM64](https://github.com/Mahansimon/mekrov/releases/download/v0.2.27/Mekrov-0.2.27-arm64.sh): `sudo bash Mekrov-0.2.27-arm64.sh`
 
-**۰٫۲٫۲۷:** ورود سبک‌تر با غار باکیفیت، رنگ‌های گرم، رفع خطای نام تانل و نمای یکپارچهٔ تست اتصال با پیشرفت و نتایج واقعی. [راهنمای پنل](docs/WEB-PANEL.md).
+**۰٫۲٫۲۷:** ورود متحرک و سبک با غار باکیفیت، حفظ رنگ‌های اصلی، رفع خطای نام تانل و نمایش گذرگاه‌های کوهستان در پیشرفت و نتایج واقعی تست اتصال. [راهنمای پنل](docs/WEB-PANEL.md).
 
 **۰٫۲٫۲۶:** پنل وب اختیاری HTTPS از گزینهٔ ۱۶ منوی CLI.
 

@@ -26,13 +26,14 @@ Connection Test remains temporary and uses the CLI's actual authenticated probe
 and speed logic. It does not certify a different address, port or application.
 Existing independent engines retain their existing configuration constraints.
 
-The login uses a locally bundled, high-resolution cave image with lightweight
-compositor effects by default (including mobile); real-time WebGL2 is optional
-on compatible desktops. The tunnel wizard uses the same case-sensitive name
+The login uses a high-resolution, animated cave with layered camera motion,
+light and particles on phones; suitable desktops may use adaptive WebGL2.
+Reduced motion is respected. The original night and dawn palettes are preserved. The tunnel wizard uses the same case-sensitive name
 syntax as CLI (1–48 ASCII letters/digits, hyphen or underscore).
-Connection Test presents actual attempted and verified echo counts separately,
-with status groups, latency, loss and measured directional rates; missing data
-remains unmeasured.
+Connection Test visualizes each selected mode as an original mountain passage
+with watchtowers and report-driven lantern progress. Actual attempted and
+verified echo counts are distinct, with status groups, latency, loss and measured
+directional rates; missing data remains unmeasured.
 The original backup format excludes xDiRvs.
 
 The root panel is intentionally powerful: only the administrator should access

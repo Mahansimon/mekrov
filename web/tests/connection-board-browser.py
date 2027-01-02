@@ -33,6 +33,8 @@ with sync_playwright() as pw:
     cases=page.locator('.connection-case');expect(cases).to_have_count(28)
     all_ids=cases.locator('input').evaluate_all('(xs)=>xs.map(x=>x.value)')
     expect(page.locator('.connection-setup .connection-demo-flag')).to_be_visible()
+    expect(page.locator('.connection-fortress-preview svg.connection-fortress')).to_have_attribute('data-lit','false')
+    expect(page.locator('.connection-fortress-preview .fort-tower')).to_have_count(2)
     page.get_by_role('button',name='پاک کردن',exact=True).click()
     for id in ['mekrov-tcp','frp-quic','xdi-rvs','quic-datagram']:
         page.locator(f'.connection-case input[value="{id}"]').check()
@@ -73,16 +75,37 @@ with sync_playwright() as pw:
     fixture['rows']=[{'id':id,'status':'testing','phase':'echo','total':60,'tried':20,'ok':17} for id in all_ids]
     expect(page.locator('.connection-mini-card')).to_have_count(28)
     expect(page.locator('.connection-mini-card').last.locator('strong')).to_have_text('17/60')
+    expect(page.locator('.connection-mini-card svg.connection-fortress')).to_have_count(28)
+    scene=page.locator('.connection-mini-card[data-mini-id=mekrov-tcp] svg.connection-fortress')
+    expect(scene).to_have_attribute('data-verified','17')
+    expect(scene).to_have_attribute('data-attempted','20')
+    expect(scene).to_have_attribute('data-total','60')
+    expect(scene).to_have_attribute('data-active','true')
+    attempt_width,reply_width=scene.locator('clipPath rect').evaluate_all('(rs)=>rs.map(r=>Number(r.getAttribute("width")))')
+    assert abs(attempt_width-52)<1e-6 and abs(reply_width-44.2)<1e-6
+    assert scene.locator('.fort-lamps-off').get_attribute('d').count('M')==60
+    assert scene.locator('.fort-probe-scout').evaluate('(el)=>getComputedStyle(el).animationName')=='none'
+    page.emulate_media(reduced_motion='no-preference')
+    page.evaluate("document.documentElement.dataset.motion='full'")
+    assert scene.locator('.fort-probe-scout').evaluate('(el)=>getComputedStyle(el).animationName')=='fort-scout-travel'
+    page.evaluate("document.documentElement.dataset.motion='reduced'")
+    page.emulate_media(reduced_motion='reduce')
     expect(page.locator('.connection-rollup-item').nth(1).locator('strong')).to_have_text('476/1680')
     expect(page.locator('.connection-rollup-item').nth(1).locator('small')).to_contain_text('560/1680')
     assert page.evaluate('document.documentElement.scrollWidth<=innerWidth')
     page.screenshot(path='/tmp/connection-test-mobile-all-28.png',full_page=True)
+    scene.evaluate('(el)=>{el.setAttribute("data-regression-marker","same-node")}')
+    fixture['rows'][0].update({'tried':21,'ok':18})
+    expect(scene).to_have_attribute('data-verified','18')
+    expect(scene).to_have_attribute('data-regression-marker','same-node')
     fixture['rows']=[
       {'id':'mekrov-tcp','status':'testing','phase':'connecting','connect_seconds':8,'total':60},
       {'id':'frp-quic','status':'testing','phase':'echo','total':60,'tried':20,'ok':17,'rtt_known':True,'rtt_ms':100.2,'jitter_ms':3,'loss_pct':15},
       {'id':'xdi-rvs','status':'waiting','phase':'queued','total':60},
       {'id':'quic-datagram','status':'testing','phase':'echo','tried':5,'ok':5,'total':60,'rtt_known':True},
     ]
+    expect(page.locator('.connection-mini-card[data-mini-id=frp-quic] strong')).to_have_text('17/60')
+    page.locator('.connection-mini-card[data-mini-id=frp-quic]').click()
     expect(page.locator('[data-case-id=frp-quic] .connection-echo-head strong')).to_have_text('17 / 60')
     expect(page.locator('[data-case-id=frp-quic] .connection-track')).to_have_attribute('aria-valuenow','20')
     expect(page.locator('[data-case-id=mekrov-tcp] .connection-phase')).to_contain_text('8s')
@@ -96,6 +119,11 @@ with sync_playwright() as pw:
     ]
     for name in ['stable','unstable','down','not']:expect(page.locator(f'.connection-result-group[data-tone={name}] .connection-path')).to_have_count(1)
     card=page.locator('[data-case-id=mekrov-tcp]')
+    expect(card.locator('svg.connection-fortress')).to_have_attribute('data-lit','true')
+    expect(card.locator('svg.connection-fortress')).to_have_attribute('data-verified','60')
+    expect(page.locator('[data-case-id=quic-datagram] .fort-rockfall')).to_have_count(1)
+    expect(page.locator('[data-case-id=frp-quic] .fort-unstable-mark')).to_have_count(1)
+    expect(page.locator('[data-case-id=xdi-rvs] svg.connection-fortress')).to_have_attribute('data-lit','false')
     expect(card.locator('.connection-reading').nth(2).locator('b')).to_have_text('12.5Mb/s')
     expect(card.locator('.connection-reading').nth(2).locator('.connection-reading-foot')).to_contain_text('23.9')
     card.locator('summary').click();expect(card.locator('details')).to_have_attribute('open','')

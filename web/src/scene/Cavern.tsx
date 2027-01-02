@@ -62,31 +62,41 @@ function Raymarch(props:Props & {onReady:(ready:boolean)=>void}){
   document.addEventListener("visibilitychange",visibility);visibility();
   return ()=>{cancelAnimationFrame(raf);document.removeEventListener("visibilitychange",visibility);window.removeEventListener("pointermove",move);el.removeEventListener("webglcontextlost",contextLost);gl.deleteBuffer(buffer);gl.deleteVertexArray(va);gl.deleteProgram(program);gl.getExtension("WEBGL_lose_context")?.loseContext()}
  },[props.reduced]);
- return <canvas ref={canvas} className={ready?"cavern-canvas visible":"cavern-canvas"}/>;
+ return <canvas ref={canvas} className={ready&&!props.typing?"cavern-canvas visible":"cavern-canvas"}/>;
 }
 
-// The authored high-resolution scene is the default on every device. A fine
-// pointer supplies gentle compositor-only depth; mobile never creates a GL
-// context. Real-time ray marching remains a deliberate desktop-only option.
+// A three-layer, compositor-driven camera and local light/particle layers run
+// by default on phones and as the fallback for the original WebGL raymarch.
+// This is an animated scene, not a still-image substitution: perspective drift,
+// foreground parallax, four independent flames and traveling dust never need a
+// JS frame loop. Desktop ray marching is tried only after the form is usable.
 export default function Cavern(props:Props){
  const layer=useRef<HTMLDivElement>(null),[glReady,setGLReady]=useState(false);
  useEffect(()=>{
-  const el=layer.current;if(!el||props.reduced||props.typing||props.entered||props.live3d||!matchMedia("(hover:hover) and (pointer:fine)").matches)return;
+  const el=layer.current;if(!el||props.reduced||props.entered)return;
   let raf=0,x=0,y=0;
   const apply=()=>{raf=0;el.style.setProperty("--look-x",`${x}px`);el.style.setProperty("--look-y",`${y}px`)};
-  const move=(e:PointerEvent)=>{if(e.pointerType==="touch"||document.hidden)return;x=(e.clientX/Math.max(1,innerWidth)-.5)*16;y=(e.clientY/Math.max(1,innerHeight)-.5)*10;if(!raf)raf=requestAnimationFrame(apply)};
+  const move=(e:PointerEvent)=>{
+   if(document.hidden)return;
+   if(e.pointerType==="touch"&&(!(e.buttons&1)||(e.target instanceof Element&&e.target.closest("form,button,.login-top"))))return;
+   x=(e.clientX/Math.max(1,innerWidth)-.5)*22;y=(e.clientY/Math.max(1,innerHeight)-.5)*13;if(!raf)raf=requestAnimationFrame(apply);
+  };
   const reset=()=>{x=0;y=0;if(!raf)raf=requestAnimationFrame(apply)};
-  window.addEventListener("pointermove",move,{passive:true});document.documentElement.addEventListener("pointerleave",reset);
-  return()=>{cancelAnimationFrame(raf);el.style.removeProperty("--look-x");el.style.removeProperty("--look-y");window.removeEventListener("pointermove",move);document.documentElement.removeEventListener("pointerleave",reset)};
- },[props.reduced,props.typing,props.entered,props.live3d]);
- const realtime=props.live3d&&!props.reduced;
+  window.addEventListener("pointermove",move,{passive:true});window.addEventListener("pointerup",reset,{passive:true});document.documentElement.addEventListener("pointerleave",reset);
+  return()=>{cancelAnimationFrame(raf);el.style.removeProperty("--look-x");el.style.removeProperty("--look-y");window.removeEventListener("pointermove",move);window.removeEventListener("pointerup",reset);document.documentElement.removeEventListener("pointerleave",reset)};
+ },[props.reduced,props.entered]);
+ const realtime=props.live3d&&!props.reduced,showGL=realtime&&glReady&&!props.typing;
  useEffect(()=>{if(!realtime)setGLReady(false)},[realtime]);
- return <div ref={layer} className="cavern-layer premium-cavern" aria-hidden="true" data-renderer={realtime&&glReady?"webgl2":"fallback"} data-entered={props.entered} data-typing={props.typing}>
-  <div className="cavern-still-wrap"><div className="cavern-still"/></div>
-  <div className="cavern-halo"/>
-  <div key={props.error} className={props.error>0?"cavern-error-flash":"cavern-error-flash idle"}/>
-  {props.spark>0&&!props.reduced&&<div key={props.spark} className="cavern-embers">{Array.from({length:3},(_,i)=><i key={i} style={{"--ember-i":i} as React.CSSProperties}/>)}</div>}
+ return <div ref={layer} className="cavern-layer premium-cavern" aria-hidden="true" data-renderer={showGL?"webgl2":"composite"} data-entered={props.entered} data-reduced={props.reduced}>
+  <div className="cave-stage"><div className="cave-travel"><div className="cave-look"><div className="cave-wander">
+   <div className="cave-image cave-base"/>
+   <div className="cave-image cave-near-rock"/>
+   <div className="cave-lights">{[0,1,2,3].map(i=><div key={i} className={`cave-torch cave-torch-${i}`}><i className="cave-light-bloom"/><i className="cave-flame"/><i className="cave-flame-tip"/></div>)}</div>
+   <div className="cave-dust">{Array.from({length:10},(_,i)=><i key={i}/>)}</div>
+   {props.spark>0&&!props.reduced&&<div key={props.spark} className="cave-keystroke">{[0,1,2,3,4].map(i=><i key={i}/>)}</div>}
+  </div></div></div></div>
   {realtime&&<Raymarch {...props} onReady={setGLReady}/>}
+  <div key={props.error} className={props.error>0?"cave-error-flash":"cave-error-flash idle"}/>
   <div className="cavern-vignette"/>
  </div>;
 }
