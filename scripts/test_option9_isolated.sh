@@ -92,16 +92,29 @@ def exchange(i):
     return s
 with concurrent.futures.ThreadPoolExecutor(max_workers=32) as pool:
     held=list(pool.map(exchange,range(n)))
-try:
-    wait_for(lambda:all(api(side).get('stream_slots_used',0)==n for side in ('server','client')),15,'slot count mismatch')
+# The gate snapshot, bridge count and payload counters are independent
+# observations. Require ALL the same invariants together while the sockets
+# are held, rather than assuming a slot-only sample updates every counter.
+last_live={}
+def live_counters():
     for side in ('server','client'):
-        stat=api(side);assert stat['connections']==n;assert stat['upload_bytes']>0 and stat['download_bytes']>0
+        stat=api(side)
+        last_live[side]={k:stat.get(k,0) for k in ('stream_slots_used','connections','upload_bytes','download_bytes')}
+    return all(st['stream_slots_used']==n and st['connections']==n and st['upload_bytes']>0 and st['download_bytes']>0 for st in last_live.values())
+def verify_live(label):
+    try:
+        wait_for(live_counters,15,label)
+    except RuntimeError as err:
+        raise AssertionError(f'{label}: {last_live}') from err
+try:
+    verify_live('live slot, connection or payload counter mismatch')
     b=api('server','benchmark',55);assert b.get('upload_mbps',0)>0 and b.get('download_mbps',0)>0 and not b.get('error'),b
+    verify_live('application slots or counters not preserved after benchmark')
     if mode=='ethernet':assert b.get('carrier')=='Ethernet / AF_PACKET',b
     print(f'{mode}: {n} live verified slots, {2*n*size} bidirectional payload bytes, benchmark reported both directions')
 finally:
     for s in held:s.close()
-wait_for(lambda:all(api(side).get('stream_slots_used',0)==0 for side in ('server','client')),20,'slots not reclaimed')
+wait_for(lambda:all((lambda st: st.get('stream_slots_used',0)==0 and st.get('connections',0)==0)(api(side)) for side in ('server','client')),20,'slots or connections not reclaimed')
 print(f'RESULT OK {mode}: 4 lanes, payload/slot/benchmark verified, all slots reclaimed')
 PY
  stop_daemons
