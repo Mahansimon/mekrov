@@ -868,7 +868,7 @@ func safeToRollbackBundles() error {
 			return errors.New("Cannot verify retained binary supports Web Panel")
 		}
 		prev, _ := parseUpdateVersion(old)
-		min, _ := parseUpdateVersion("0.2.26-rc1")
+		min, _ := parseUpdateVersion("0.2.26")
 		if min.newerThan(prev) {
 			return errors.New("Retained build predates Web Panel; remove only panel via menu 16 before rollback")
 		}

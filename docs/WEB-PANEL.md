@@ -1,4 +1,4 @@
-# Optional Mekrov Mountain Web Panel (0.2.26 development candidate)
+# Optional Mekrov Mountain Web Panel (0.2.26)
 
 This optional service embeds the original React/TypeScript frontend and its locally
 bundled fonts, shaders, SVG and styles. Existing tunnel protocol, encryption,
@@ -44,5 +44,3 @@ Copy the complete dist directory to `src/webpanel` before compiling Go. CI compa
 the rebuilt assets with the embedded assets. Browser runtime dependencies are
 React and React DOM only. The panel makes no CDN requests.
 
-This candidate is not an official release until regression, real privileged
-lifecycle and signed distribution verification complete.
