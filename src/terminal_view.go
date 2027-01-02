@@ -46,6 +46,7 @@ var homeSections = []homeSection{
 	{"NETWORK", []homeAction{{4, "Smart Tunneling"}, {5, "Gaming Mode"}, {6, "Benchmark"}, {7, "TUN Network"}, {8, "FRP Port Forwarding"}}},
 	{"SYSTEM", []homeAction{{9, "Doctor & Settings"}, {10, "Live Analytics"}, {11, "Backup & Restore"}, {12, "Update Mekrov"}}},
 	{"TEST & ICMP", []homeAction{{13, "Connection Test"}, {14, "Mekrov xDiRvs"}, {15, "Check Port"}}},
+	{"WEB", []homeAction{{16, "Web Panel"}}},
 }
 
 // xDiRvs reports its own authenticated control channel. A live process or a

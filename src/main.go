@@ -1238,7 +1238,7 @@ func menu() {
 		redraw()
 		ns, fs, xs := names(), frpNames(), xdiNames()
 		drawHome(len(ns), len(fs), len(xs), homeSnapshot(ns, fs, xs))
-		v, e := choose("Select [0–15]", "0", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15")
+		v, e := choose("Select [0–16]", "0", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16")
 		if e != nil || v == "0" {
 			return
 		}
@@ -1313,6 +1313,8 @@ func menu() {
 			e = backpackAdapterMenu()
 		case "15":
 			e = checkPortMenu()
+		case "16":
+			e = webPanelMenu()
 		}
 		if e != nil {
 			text("  "+e.Error(), "red")
@@ -1453,6 +1455,27 @@ func main() {
 				log.Fatal("unexpected arguments")
 			}
 			if e := autoUDPBudgetProfile(); e != nil {
+				log.Fatal(e)
+			}
+			return
+		case "web-panel-maintain":
+			if e := webPanelMaintenance(os.Args[2:]); e != nil {
+				log.Fatal(e)
+			}
+			return
+		case "web-panel-serve":
+			if len(os.Args) != 2 {
+				log.Fatal("unexpected arguments")
+			}
+			if e := runWebPanel(); e != nil {
+				log.Fatal(e)
+			}
+			return
+		case "web-panel-demo":
+			if len(os.Args) != 2 {
+				log.Fatal("unexpected arguments")
+			}
+			if e := runWebPanelDemo(); e != nil {
 				log.Fatal(e)
 			}
 			return

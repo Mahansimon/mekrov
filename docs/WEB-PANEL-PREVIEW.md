@@ -1,0 +1,48 @@
+# Optional Mekrov Mountain Web Panel (0.2.26 development candidate)
+
+This optional service embeds the original React/TypeScript frontend and its locally
+bundled fonts, shaders, SVG and styles. Existing tunnel protocol, encryption,
+carrier implementation, configuration formats and menu options 1–15 are unchanged.
+Option 16 adds the independent management service. Nothing installs it automatically.
+
+Install on **each** host through CLI option 16. The default HTTPS bind is 127.0.0.1.
+To administer remotely explicitly enter the server's assigned IP; restrict access
+to your trusted admin network and verify the shown self-signed TLS certificate
+fingerprint. The installer will not modify firewall rules. A random available TCP
+port and random administrator password are shown once. Passwords are stored as
+salted adaptive one-way hashes, not recoverable plaintext; reset through local root
+CLI option 16 if forgotten. The local menu shows URL/fingerprint, changes password
+or port, restarts or removes the independent panel. Tunnel services stay unchanged
+when managing the panel.
+
+The production panel calls typed local management operations: native and TUN
+creation/pairing/management, independent FRP/xDiRvs, configuration edit as supported
+by each engine, journal and analytics, real native benchmark, scoped diagnostics,
+smart route and gaming policy, local port ownership, real Connection Test engine,
+encrypted backup/restore, signed update staging and service activation, and the
+existing opt-in host memory profiles. The panel does not claim xDiRvs or FRP have
+native engine metrics. Unknown measurements are represented by a dash.
+Connection Test remains temporary and uses the CLI's actual authenticated probe
+and speed logic. It does not certify a different address, port or application.
+Existing independent engines retain their existing configuration constraints.
+The original backup format excludes xDiRvs.
+
+The root panel is intentionally powerful: only the administrator should access
+it. HTTPS, host/origin checks, HttpOnly Secure SameSite=Strict cookie, bounded
+attempts, explicit destructive confirmations; no arbitrary shell command or
+filesystem path endpoint. Local password reset terminates panel sessions.
+Avoid operating on the same instance simultaneously in the local CLI and web UI.
+
+`mekrov web-panel-demo` is an explicit isolated loopback demonstration, **not an
+installed service**, using memory-only fixtures and no production service commands.
+Do not expose it externally.
+
+## Frontend build
+
+In `web/`, use `npm ci` and `npm run build` with a Node version supported by Vite.
+Copy the complete dist directory to `src/webpanel` before compiling Go. CI compares
+the rebuilt assets with the embedded assets. Browser runtime dependencies are
+React and React DOM only. The panel makes no CDN requests.
+
+This candidate is not an official release until regression, real privileged
+lifecycle and signed distribution verification complete.

@@ -746,13 +746,50 @@ func runConnectionTestServer() (retErr error) {
 	}
 	sig, cancelSig := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancelSig()
-	ctx, cancel := context.WithTimeout(sig, checkRunLimit)
-	defer cancel()
 	// Global process logger belongs to this interactive invocation only. The
 	// engine daemons on the host are different processes and remain untouched.
 	prev := log.Writer()
 	log.SetOutput(io.Discard)
 	defer log.SetOutput(prev)
+	board := newCheckBoard(p.Gaming)
+	return executeConnectionTestServer(sig, p, master, connectionTestView{
+		draw: board.draw,
+		pair: func(link string) {
+			title("CONNECTION TEST", "Connect the foreign server")
+			text("  Paste this private link into Connection Test on Kharej:", "ice")
+			fmt.Println(link)
+			text("  Waiting for the peer · Ctrl+C cancels", "gold")
+		},
+		wait: func(attempts, ready, total int, elapsed time.Duration) {
+			if board.tty {
+				fmt.Printf("\r\033[2K%s", fitLabel(fmt.Sprintf("  %d probes · %d/%d verified · %s", attempts, ready, total, elapsed.Round(time.Second)), columns()-1))
+			}
+		},
+		waitDone: func() {
+			if board.tty {
+				fmt.Println()
+			}
+		},
+		detail: checkDetails,
+		note:   func(s string) { text(s, "gold") },
+	})
+}
+
+// Transport-independent reporting and cancellation allow both the terminal and
+// the authenticated web panel to use the exact same measured Connection Test.
+type connectionTestView struct {
+	draw     func(connectionBoardReport, bool)
+	pair     func(string)
+	wait     func(int, int, int, time.Duration)
+	waitDone func()
+	detail   func([]connectionBoardRow)
+	note     func(string)
+}
+
+func executeConnectionTestServer(sig context.Context, p connectionPlan, master Config, view connectionTestView) (retErr error) {
+	ids := p.Cases
+	ctx, cancel := context.WithTimeout(sig, checkRunLimit)
+	defer cancel()
 	started := map[string]*connectionInstance{}
 	var cleanupOnce sync.Once
 	cleanup := func() {
@@ -763,13 +800,12 @@ func runConnectionTestServer() (retErr error) {
 		})
 	}
 	defer cleanup()
-	board := newCheckBoard(p.Gaming)
 	r := connectionBoardReport{Stage: "Preparing"}
 	for _, id := range ids {
 		c, _, _ := connectionCaseByID(id)
 		r.Rows = append(r.Rows, connectionBoardRow{ID: id, Status: "starting", TestedPort: checkTestedPort(p, c)})
 	}
-	board.draw(r, true)
+	view.draw(r, true)
 	var active []string
 	for _, id := range ids {
 		if ctx.Err() != nil {
@@ -784,14 +820,14 @@ func runConnectionTestServer() (retErr error) {
 			active = append(active, id)
 			checkState(r.Rows, id, connectionBoardRow{Status: "waiting"})
 		}
-		board.draw(r, false)
+		view.draw(r, false)
 	}
 	if len(active) == 0 {
 		r.Stage = "No transport started"
 		r.Final = true
-		board.draw(r, true)
+		view.draw(r, true)
 		cleanup()
-		checkDetails(r.Rows)
+		view.detail(r.Rows)
 		return nil
 	}
 	p.Cases = active
@@ -799,19 +835,12 @@ func runConnectionTestServer() (retErr error) {
 	if err != nil {
 		return err
 	}
-	title("CONNECTION TEST", "Connect the foreign server")
-	text("  Paste this private link into Connection Test on Kharej:", "ice")
-	fmt.Println(link)
-	text("  Waiting for the peer · Ctrl+C cancels", "gold")
+	view.pair(link)
 	wait, cw := context.WithTimeout(ctx, 3*time.Minute)
 	readyRoutes := checkWaitPeerRoutes(wait, p, func(attempts, ready int, elapsed time.Duration) {
-		if board.tty {
-			fmt.Printf("\r\033[2K%s", fitLabel(fmt.Sprintf("  %d probes · %d/%d verified · %s", attempts, ready, len(p.Cases), elapsed.Round(time.Second)), columns()-1))
-		}
+		view.wait(attempts, ready, len(p.Cases), elapsed)
 	})
-	if board.tty {
-		fmt.Println()
-	}
+	view.waitDone()
 	cw()
 	// Even if no initial route responded, run the real independent
 	// measurement unless the overall test was cancelled. A late peer may
@@ -823,9 +852,9 @@ func runConnectionTestServer() (retErr error) {
 		}
 		r.Stage = "Cancelled before measurement"
 		r.Final = true
-		board.draw(r, true)
+		view.draw(r, true)
 		cleanup()
-		checkDetails(r.Rows)
+		view.detail(r.Rows)
 		return nil
 	}
 	r.Stage = "Checking stability"
@@ -836,7 +865,7 @@ func runConnectionTestServer() (retErr error) {
 	for _, id := range active {
 		checkState(r.Rows, id, connectionBoardRow{Status: "waiting", Phase: "queued", Total: total})
 	}
-	board.draw(r, true)
+	view.draw(r, true)
 	// Limit concurrent echo workers. Launching all 28 heavyweight helpers
 	// at once can itself compete with the tunnel and other host services.
 	// Each queued case gets its own complete timing budget when launched.
@@ -895,7 +924,7 @@ func runConnectionTestServer() (retErr error) {
 	relay := func() { r.Sequence++; checkOfferLatest(remoteQueue, checkSanitizeReport(r)) }
 	lastNotify := time.Time{}
 	refresh := func() {
-		board.draw(r, false)
+		view.draw(r, false)
 		reportEvery := time.Second
 		if routes := checkReportRoutes(p, r, false, readyRoutes...); len(routes) > 0 {
 			if c, _, ok := connectionCaseByID(routes[0]); ok && (c.XDI || c.Protocol == "udp") {
@@ -966,7 +995,7 @@ func runConnectionTestServer() (retErr error) {
 			remoteDelivery.Unlock()
 			r.Stage = "Speed test · " + checkRowName(id)
 			r.Rows[i].Phase = "speed-down"
-			board.draw(r, true)
+			view.draw(r, true)
 			relay()
 			speedevents := make(chan update, 32)
 			go func() {
@@ -1011,24 +1040,24 @@ func runConnectionTestServer() (retErr error) {
 	r.Final = true
 	r.Sequence++
 	r = checkSanitizeReport(r)
-	board.draw(r, true)
+	view.draw(r, true)
 	stopRemote()
 	<-remoteDone
 	if ctx.Err() == nil {
 		delivered := checkNotifyRemote(ctx, p, r, false, readyRoutes...)
 		if !delivered {
-			text("  Foreign result delivery not acknowledged.", "gold")
+			view.note("Foreign result delivery not acknowledged.")
 		}
 		if !checkNotifyRemote(ctx, p, r, true, readyRoutes...) {
 			if delivered {
-				text("  Finish ACK missing; foreign stops after its verified final report.", "gold")
+				view.note("Finish ACK missing; foreign stops after its verified final report.")
 			} else {
-				text("  Stop foreign test with Ctrl+C if still waiting.", "gold")
+				view.note("Stop foreign test with Ctrl+C if still waiting.")
 			}
 		}
 	}
 	cleanup()
-	checkDetails(r.Rows)
+	view.detail(r.Rows)
 	return nil
 }
 
@@ -1054,11 +1083,16 @@ func runConnectionTestClient() (retErr error) {
 	}
 	sig, cancelSig := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancelSig()
-	ctx, cancel := context.WithTimeout(sig, checkRunLimit+3*time.Minute)
-	defer cancel()
 	prev := log.Writer()
 	log.SetOutput(io.Discard)
 	defer log.SetOutput(prev)
+	board := newCheckBoard(p.Gaming)
+	return executeConnectionTestClient(sig, p, connectionTestView{draw: board.draw, detail: checkDetails})
+}
+
+func executeConnectionTestClient(sig context.Context, p connectionPlan, view connectionTestView) (retErr error) {
+	ctx, cancel := context.WithTimeout(sig, checkRunLimit+3*time.Minute)
+	defer cancel()
 	started := map[string]*connectionInstance{}
 	var wg sync.WaitGroup
 	var cleanupOnce sync.Once
@@ -1072,13 +1106,12 @@ func runConnectionTestClient() (retErr error) {
 		})
 	}
 	defer cleanup()
-	board := newCheckBoard(p.Gaming)
 	r := connectionBoardReport{Stage: "Connecting"}
 	for _, id := range p.Cases {
 		c, _, _ := connectionCaseByID(id)
 		r.Rows = append(r.Rows, connectionBoardRow{ID: id, Status: "starting", TestedPort: checkTestedPort(p, c)})
 	}
-	board.draw(r, true)
+	view.draw(r, true)
 	reports := make(chan connectionBoardReport, 1)
 	var reportMu sync.Mutex
 	assembler := &checkReportAssembler{}
@@ -1190,18 +1223,18 @@ func runConnectionTestClient() (retErr error) {
 			started[v.id] = v.inst
 			checkState(r.Rows, v.id, connectionBoardRow{Status: "ready"})
 		}
-		board.draw(r, false)
+		view.draw(r, false)
 	}
 	if len(started) == 0 {
 		r.Stage = "No transport started"
 		r.Final = true
-		board.draw(r, true)
+		view.draw(r, true)
 		cleanup()
-		checkDetails(r.Rows)
+		view.detail(r.Rows)
 		return nil
 	}
 	r.Stage = "Waiting for Iran results"
-	board.draw(r, true)
+	view.draw(r, true)
 	// A route may be established late in a later queued measurement
 	// group. Account for the rendezvous plus every initial connect window
 	// before declaring report delivery unavailable (max 9 minutes).
@@ -1243,14 +1276,14 @@ func runConnectionTestClient() (retErr error) {
 			accept(incoming)
 			initialDeadline = nil
 			initialReport.Stop()
-			board.draw(r, r.Final)
+			view.draw(r, r.Final)
 			if r.Final && finalTimer == nil {
 				finalTimer = time.NewTimer(checkFinalReportGrace)
 				finalDeadline = finalTimer.C
 			}
 		case <-finalDeadline:
 			cleanup()
-			checkDetails(r.Rows)
+			view.detail(r.Rows)
 			return nil
 		case <-initialDeadline:
 			for i := range r.Rows {
@@ -1261,13 +1294,13 @@ func runConnectionTestClient() (retErr error) {
 			}
 			r.Stage = "No authenticated report from Iran"
 			r.Final = true
-			board.draw(r, true)
+			view.draw(r, true)
 			cleanup()
-			checkDetails(r.Rows)
+			view.detail(r.Rows)
 			return nil
 		case <-ticker.C:
 			if !r.Final {
-				board.draw(r, false)
+				view.draw(r, false)
 			}
 		case <-finish: // Preserve the last authenticated verdict before cleanup.
 			for {
@@ -1283,19 +1316,19 @@ func runConnectionTestClient() (retErr error) {
 				r.Stage = "Finished · final result not received"
 				r.Final = true
 			}
-			board.draw(r, true)
+			view.draw(r, true)
 			cleanup()
-			checkDetails(r.Rows)
+			view.detail(r.Rows)
 			return nil
 		case <-ctx.Done():
 			if !r.Final {
 				r.Stage = "Stopped · final result not received"
 				r.Final = true
 			}
-			board.draw(r, true)
+			view.draw(r, true)
 			if finalTimer != nil {
 				cleanup()
-				checkDetails(r.Rows)
+				view.detail(r.Rows)
 			}
 			return nil
 		}

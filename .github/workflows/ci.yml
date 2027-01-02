@@ -24,6 +24,14 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
+      - name: Rebuild the embedded frontend from locked dependencies
+        working-directory: web
+        run: |
+          set -euo pipefail
+          node --version
+          npm ci --no-audit --no-fund
+          npm run build
+          diff -qr dist ../src/webpanel
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version-file: src/go.mod
@@ -82,6 +90,12 @@ jobs:
           sudo timeout 220s unshare --net --mount --fork --kill-child -- "$GITHUB_WORKSPACE/scripts/test_option9_isolated.sh" "$RUNNER_TEMP/option9-mekrov" "$host_net" "$fixtures" | tee "$RUNNER_TEMP/option9-isolated.log"
           grep -q '^RESULT OK ethernet:' "$RUNNER_TEMP/option9-isolated.log"
           grep -q '^RESULT OK tcp:' "$RUNNER_TEMP/option9-isolated.log"
+      - name: Verify real HTTPS panel lifecycle on disposable CI runner
+        run: |
+          set -euo pipefail
+          CGO_ENABLED=0 go build -trimpath -o "$RUNNER_TEMP/mekrov-panel-ci" .
+          go test -c -o "$RUNNER_TEMP/mekrov-panel-test" .
+          sudo timeout 90s env GITHUB_ACTIONS=true MEKROV_WEB_SYSTEMD_TEST=1 MEKROV_WEB_SYSTEMD_BINARY="$RUNNER_TEMP/mekrov-panel-ci" "$RUNNER_TEMP/mekrov-panel-test" -test.v -test.run '^TestWebPanelHostedSystemdLifecycle$'
       - name: Verify the embedded public release key
         run: |
           python3 - <<'PYKEY'

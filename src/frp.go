@@ -393,8 +393,8 @@ func installFRP(f FRPConfig, ephemeral ...bool) error {
 		if e != nil || old.Role != f.Role {
 			return errors.New("FRP instance is invalid or has another role")
 		}
-		if tempInstance {
-			return errors.New("temporary FRP name already exists")
+		if tempInstance || (len(ephemeral) > 1 && ephemeral[1]) {
+			return errors.New("FRP name already exists; existing service unchanged")
 		}
 		exists = true
 		for _, n := range []string{"config.json", "config.toml", "cert.pem", "key.pem"} {
@@ -484,6 +484,13 @@ func installFRP(f FRPConfig, ephemeral ...bool) error {
 			if e = sys("stop", frpUnit(f.Name)); e != nil {
 				return e
 			}
+		}
+	}
+	if !exists {
+		// Reserve the instance directory atomically before any write/rollback.
+		// Concurrent CLI/web creation cannot overwrite a newly created tunnel.
+		if e = os.Mkdir(dir, 0750); e != nil {
+			return fmt.Errorf("FRP instance reservation failed: %w", e)
 		}
 	}
 	rollback := func() string {

@@ -728,12 +728,16 @@ func commitBundleCLI(stage string) error {
 // Store format and units remain untouched. Local readiness is not proof of
 // peer connectivity; a single carrier necessarily experiences interruption.
 type updateService struct {
-	name string
-	frp  bool
-	xdi  bool
+	name  string
+	frp   bool
+	xdi   bool
+	panel bool
 }
 
 func (s updateService) unit() string {
+	if s.panel {
+		return webPanelUnit
+	}
 	if s.xdi {
 		return xdiUnit(s.name)
 	}
@@ -769,6 +773,9 @@ func updateServices() []updateService {
 	for _, n := range xdiNames() {
 		out = append(out, updateService{name: n, xdi: true})
 	}
+	if defaultWebPanelManager().ensureUnit() == nil {
+		out = append(out, updateService{name: "web-panel", panel: true})
+	}
 	return out
 }
 func allUpdateServices() ([]updateService, error) {
@@ -777,7 +784,7 @@ func allUpdateServices() ([]updateService, error) {
 	for _, s := range out {
 		seen[s] = true
 	}
-	lines, err := quickStatusCommand("systemctl", "list-units", "--all", "--type=service", "--plain", "--no-legend", "mekrov@*.service", "mekrov-frp@*.service", "mekrov-xdirvs@*.service")
+	lines, err := quickStatusCommand("systemctl", "list-units", "--all", "--type=service", "--plain", "--no-legend", "mekrov@*.service", "mekrov-frp@*.service", "mekrov-xdirvs@*.service", webPanelUnit)
 	if err != nil {
 		return nil, fmt.Errorf("cannot enumerate installed tunnel services: %w", err)
 	}
@@ -789,6 +796,11 @@ func allUpdateServices() ([]updateService, error) {
 		unitName := fields[0]
 		var s updateService
 		switch {
+		case unitName == webPanelUnit:
+			if err := defaultWebPanelManager().ensureUnit(); err != nil {
+				return nil, errors.New("Unverified web panel unit; resolve before update")
+			}
+			s.name, s.panel = "web-panel", true
 		case strings.HasPrefix(unitName, "mekrov-xdirvs@"):
 			s.xdi = true
 			s.name = strings.TrimSuffix(strings.TrimPrefix(unitName, "mekrov-xdirvs@"), ".service")
@@ -849,6 +861,20 @@ func unitBinaryGeneration(s updateService) (generation string, err error) {
 	return "", errors.New("running binary generation cannot be verified")
 }
 func safeToRollbackBundles() error {
+	// A configured web panel cannot run on the pre-panel generation.
+	if _, e := os.Lstat(filepath.Join(unitRoot, webPanelUnit)); e == nil {
+		old, e := bundleVersionAt(filepath.Join(updatePrevious, "mekrov"))
+		if e != nil {
+			return errors.New("Cannot verify retained binary supports Web Panel")
+		}
+		prev, _ := parseUpdateVersion(old)
+		min, _ := parseUpdateVersion("0.2.26-rc1")
+		if min.newerThan(prev) {
+			return errors.New("Retained build predates Web Panel; remove only panel via menu 16 before rollback")
+		}
+	} else if !os.IsNotExist(e) {
+		return e
+	}
 	if len(xdiNames()) > 0 {
 		if _, err := os.Stat(filepath.Join(updatePrevious, "mekrov-xdirvs")); err != nil {
 			return errors.New("retained bundle has no xDiRvs engine; remove only test xDiRvs profiles before rolling back")
@@ -870,6 +896,13 @@ func safeToRollbackBundles() error {
 	return nil
 }
 func waitUpdatedUnit(s updateService) error {
+	if s.panel {
+		c, e := loadWebPanelConfig()
+		if e != nil {
+			return e
+		}
+		return webPanelReady(c)
+	}
 	if s.xdi {
 		deadline := time.Now().Add(14 * time.Second)
 		consecutive := 0
@@ -939,7 +972,17 @@ func activateUpdateService() error {
 	if !confirm("Restart " + s.unit() + " now? Active flows will briefly disconnect") {
 		return nil
 	}
-	err = withBundleLock(func() error {
+	err = activateManagedUpdateService(s, func(s string) { text("  "+s, "green") })
+	if err == nil {
+		pause()
+	}
+	return err
+}
+
+// Both interfaces share the same verification, single-service activation and
+// rollback transaction. The web handler separately prohibits restarting itself.
+func activateManagedUpdateService(s updateService, note func(string)) error {
+	err := withBundleLock(func() error {
 		if gen, err := unitBinaryGeneration(s); err != nil || gen != "previous" {
 			return errors.New("service state changed; check again")
 		}
@@ -948,7 +991,7 @@ func activateUpdateService() error {
 			fail = waitUpdatedUnit(s)
 		}
 		if fail == nil {
-			text("  Updated service is locally ready. Check peer connectivity separately.", "green")
+			note("Updated service is locally ready. Check peer connectivity separately.")
 			return nil
 		}
 		// Only restore disk binaries automatically if no other running unit
@@ -984,12 +1027,9 @@ func activateUpdateService() error {
 		if er := waitUpdatedUnit(s); er != nil {
 			return fmt.Errorf("previous bundle restored; local readiness not verified: %w", er)
 		}
-		text("  Update activation failed. Previous bundle and selected service restored.", "gold")
+		note("Update activation failed. Previous bundle and selected service restored.")
 		return nil
 	})
-	if err == nil {
-		pause()
-	}
 	return err
 }
 func getAndInstallStable() error {
@@ -1021,13 +1061,23 @@ func getAndInstallStable() error {
 	if !confirm("Download, verify and stage this stable update") {
 		return nil
 	}
+	err = stageStableRelease(context.Background(), hc, s, current, os.Stdout, func(s string) { text("  "+s, "green") })
+	if err == nil {
+		pause()
+	}
+	return err
+}
+
+// Only the already authenticated official release metadata is accepted. No
+// user-supplied installer or URL reaches this implementation.
+func stageStableRelease(parent context.Context, hc *http.Client, s *stableUpdate, current string, out io.Writer, note func(string)) error {
 	work, err := os.MkdirTemp("", "mekrov-release-")
 	if err != nil {
 		return err
 	}
 	defer os.RemoveAll(work)
 	path := filepath.Join(work, s.bundle.Name)
-	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Minute)
+	ctx, cancel := context.WithTimeout(parent, 6*time.Minute)
 	defer cancel()
 	trust, err := trustedUpdateSigningKey(updateSigningKey, 0, releasePublicKeyHex)
 	if err != nil {
@@ -1036,7 +1086,7 @@ func getAndInstallStable() error {
 	if err := fetchStableBundle(ctx, hc, s, path, trust); err != nil {
 		return err
 	}
-	text("  Independent Ed25519 signature and SHA-256 verified.", "green")
+	note("Independent Ed25519 signature and SHA-256 verified.")
 	if err := verifyDownloadedInstaller(ctx, path, s.version); err != nil {
 		return err
 	}
@@ -1046,16 +1096,14 @@ func getAndInstallStable() error {
 		return errors.New("installed version changed while downloading; re-check the release")
 	}
 	cmd := exec.CommandContext(ctx, "/bin/bash", path, "--install-only")
-	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+	cmd.Stdout, cmd.Stderr = out, out
 	if err := cmd.Run(); err != nil {
 		return fmt.Errorf("verified installer could not stage update: %w", err)
 	}
 	if v, err := bundleVersionAt(installedExe); err != nil || v != s.version {
 		return errors.New("updated binary version could not be confirmed")
 	}
-	text("  Stable release staged. Reopen Mekrov for the new CLI.", "green")
-	text("  To activate: update the other host, then restart one tunnel at a time.", "dim")
-	pause()
+	note("Stable release staged. To activate, update the other host, then restart one tunnel at a time.")
 	return nil
 }
 
